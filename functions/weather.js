@@ -26,12 +26,16 @@ async function refreshWeather() {
         ? previousData.quoteText
         : undefined,
     );
-    await ref.set(buildWeatherDoc(weather, quote));
+    await ref.set(buildWeatherDoc(weather, quote, previousData));
     logger.info('[weather-sync] ok', {
       condition: weather.condition,
       temperature: weather.temperature,
       humidity: weather.humidity,
       category: weather.category,
+      forecastDays: weather.forecast ? weather.forecast.days.length : 0,
+      districts: weather.districts.length,
+      warnings: weather.warnings ? weather.warnings.length : 'retained',
+      partialErrors: weather.partialErrors,
       quoteSource: quote.source,
     });
   } catch (error) {

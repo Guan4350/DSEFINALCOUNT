@@ -1,0 +1,20 @@
+[
+  { "id": "central", "name": "中西區", "station": "香港天文台" },
+  { "id": "wan_chai", "name": "灣仔區", "station": "跑馬地" },
+  { "id": "eastern", "name": "東區", "station": "筲箕灣" },
+  { "id": "southern", "name": "南區", "station": "赤柱" },
+  { "id": "yau_tsim_mong", "name": "油尖旺區", "station": "京士柏" },
+  { "id": "sham_shui_po", "name": "深水埗區", "station": "深水埗" },
+  { "id": "kowloon_city", "name": "九龍城區", "station": "九龍城" },
+  { "id": "wong_tai_sin", "name": "黃大仙區", "station": "黃大仙" },
+  { "id": "kwun_tong", "name": "觀塘區", "station": "觀塘" },
+  { "id": "kwai_tsing", "name": "葵青區", "station": "青衣" },
+  { "id": "tsuen_wan", "name": "荃灣區", "station": "荃灣可觀" },
+  { "id": "tuen_mun", "name": "屯門區", "station": "屯門" },
+  { "id": "yuen_long", "name": "元朗區", "station": "元朗公園" },
+  { "id": "north", "name": "北區", "station": "打鼓嶺" },
+  { "id": "tai_po", "name": "大埔區", "station": "大埔" },
+  { "id": "sha_tin", "name": "沙田區", "station": "沙田" },
+  { "id": "sai_kung", "name": "西貢區", "station": "西貢" },
+  { "id": "islands", "name": "離島區", "station": "長洲" }
+]

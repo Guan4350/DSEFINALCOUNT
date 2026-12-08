@@ -31,7 +31,11 @@ import type {
   ThemePreference,
   TimerSession,
   WeatherCategory,
+  WeatherDistrictReading,
+  WeatherForecast,
+  WeatherForecastDay,
   WeatherSnapshot,
+  WeatherWarning,
 } from '../types';
 import { addDays, todayISO } from './date';
 import { normalizeCategoryColors } from './categoryColors';
@@ -485,6 +489,85 @@ function weatherCategory(value: unknown): WeatherCategory {
     : 'cloudy';
 }
 
+function nullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function weatherDistrict(value: unknown): WeatherDistrictReading | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as DocumentData;
+  const id = asString(item.id);
+  const name = asString(item.name);
+  if (!id || !name) return null;
+  return {
+    id,
+    name,
+    station: asString(item.station, '香港天文台') || '香港天文台',
+    temperature: nullableNumber(item.temperature),
+    temperatureUnit: asString(item.temperatureUnit, 'C') || 'C',
+    rainfall: nullableNumber(item.rainfall),
+    rainfallUnit: asString(item.rainfallUnit, 'mm') || 'mm',
+  };
+}
+
+function weatherForecastDay(value: unknown): WeatherForecastDay | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as DocumentData;
+  const date = asString(item.date);
+  if (!date) return null;
+  return {
+    date,
+    week: asString(item.week),
+    weather: asString(item.weather),
+    wind: asString(item.wind),
+    minTemp: nullableNumber(item.minTemp),
+    maxTemp: nullableNumber(item.maxTemp),
+    minHumidity: nullableNumber(item.minHumidity),
+    maxHumidity: nullableNumber(item.maxHumidity),
+    iconCode: Math.max(0, Math.round(asNumber(item.iconCode, 0))),
+    psr: asString(item.psr),
+  };
+}
+
+function weatherForecast(value: unknown): WeatherForecast | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as DocumentData;
+  const days = Array.isArray(item.days)
+    ? item.days.map(weatherForecastDay).filter((day): day is WeatherForecastDay => Boolean(day))
+    : [];
+  return {
+    period: asString(item.period),
+    description: asString(item.description),
+    outlook: asString(item.outlook),
+    generalSituation: asString(item.generalSituation),
+    updateTime: asString(item.updateTime),
+    days,
+  };
+}
+
+function weatherWarnings(value: unknown): WeatherWarning[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is DocumentData => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      name: asString(item.name),
+      code: asString(item.code),
+      type: asString(item.type),
+      actionCode: asString(item.actionCode),
+      issueTime: asString(item.issueTime),
+      updateTime: asString(item.updateTime),
+      expireTime: asString(item.expireTime),
+    }))
+    .filter((item) => item.name || item.code);
+}
+
+function weatherDistricts(value: unknown): WeatherDistrictReading[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(weatherDistrict)
+    .filter((item): item is WeatherDistrictReading => Boolean(item));
+}
+
 export function weatherFromData(data: DocumentData): WeatherSnapshot {
   return {
     condition: asString(data.condition, '天氣報告') || '天氣報告',
@@ -500,6 +583,9 @@ export function weatherFromData(data: DocumentData): WeatherSnapshot {
     quoteSource: asString(data.quoteSource),
     weatherUpdateTime: asString(data.weatherUpdateTime),
     iconUpdateTime: asString(data.iconUpdateTime) || undefined,
+    forecast: weatherForecast(data.forecast),
+    warnings: weatherWarnings(data.warnings),
+    districts: weatherDistricts(data.districts),
     fetchedAt: timestampToISO(data.fetchedAt) || asString(data.fetchedAt),
     lastAttemptAt: timestampToISO(data.lastAttemptAt) || asString(data.lastAttemptAt) || undefined,
     lastError: asString(data.lastError) || undefined,

@@ -1,11 +1,33 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { WeatherCategory, WeatherSnapshot } from '../types';
+import type {
+  WeatherCategory,
+  WeatherDistrictReading,
+  WeatherForecast,
+  WeatherSnapshot,
+} from '../types';
 import { useApp } from '../contexts/AppContext';
 import { watchWeatherSnapshot } from '../lib/cloud';
 import { firebaseConfigured } from '../lib/firebase';
 import { Icon } from './Icons';
 
 const STALE_AFTER_MS = 90 * 60 * 1000;
+const DISTRICT_STORAGE_KEY = 'dse-weather-district:v1';
+
+function readStoredDistrict(): string {
+  try {
+    return localStorage.getItem(DISTRICT_STORAGE_KEY) || 'central';
+  } catch {
+    return 'central';
+  }
+}
+
+function storeDistrict(id: string): void {
+  try {
+    localStorage.setItem(DISTRICT_STORAGE_KEY, id);
+  } catch {
+    // localStorage may be unavailable in private mode.
+  }
+}
 
 function formatReading(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
@@ -30,6 +52,26 @@ function formatUpdated(snapshot: WeatherSnapshot): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatForecastTime(value: string): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('zh-HK', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function forecastDateLabel(date: string): string {
+  return date.length >= 10 ? date.slice(5) : date;
+}
+
+function districtLabel(district: WeatherDistrictReading): string {
+  return `${district.name} · ${district.station}`;
 }
 
 export function WeatherGlyph({ category }: { category: WeatherCategory }) {
@@ -131,6 +173,45 @@ export function WeatherGlyph({ category }: { category: WeatherCategory }) {
   );
 }
 
+function ForecastBlock({ forecast }: { forecast: WeatherForecast }) {
+  return (
+    <section className="weather-forecast" aria-label="香港天文台預報">
+      <div className="weather-section-head">
+        <span>預報</span>
+        {forecast.period ? <span className="weather-section-meta">{forecast.period}</span> : null}
+      </div>
+      {forecast.description ? (
+        <p className="weather-forecast-copy">{forecast.description}</p>
+      ) : null}
+      {forecast.outlook ? <p className="weather-outlook">{forecast.outlook}</p> : null}
+      {forecast.days.length ? (
+        <details className="weather-forecast-days">
+          <summary>9 日預報</summary>
+          <div className="weather-day-list">
+            {forecast.days.map((day) => (
+              <div className="weather-day-row" key={`${day.date}-${day.week}`}>
+                <span className="weather-day-date">
+                  {forecastDateLabel(day.date)}
+                  <small>{day.week}</small>
+                </span>
+                <span className="weather-day-text">{day.weather}</span>
+                <span className="weather-day-temp">
+                  {day.minTemp !== null ? `${formatReading(day.minTemp)}°` : '—'}
+                  <small> / </small>
+                  {day.maxTemp !== null ? `${formatReading(day.maxTemp)}°` : '—'}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="weather-forecast-source">
+            天文台預報更新 {formatForecastTime(forecast.updateTime)}
+          </div>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
 interface WeatherCardProps {
   className?: string;
 }
@@ -144,6 +225,7 @@ export function WeatherCard({ className = '' }: WeatherCardProps) {
   const [snapshot, setSnapshot] = useState<WeatherSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState('');
+  const [districtId, setDistrictId] = useState(readStoredDistrict);
 
   useEffect(() => {
     if (!firebaseConfigured || !user) {
@@ -173,6 +255,19 @@ export function WeatherCard({ className = '' }: WeatherCardProps) {
     };
   }, [user]);
 
+  useEffect(() => {
+    if (!snapshot || snapshot.districts.length === 0) return;
+    if (snapshot.districts.some((district) => district.id === districtId)) return;
+    const next = snapshot.districts[0].id;
+    setDistrictId(next);
+    storeDistrict(next);
+  }, [districtId, snapshot]);
+
+  const selectedDistrict = useMemo(
+    () => snapshot?.districts.find((district) => district.id === districtId) || null,
+    [districtId, snapshot],
+  );
+
   const stale = useMemo(() => {
     if (!snapshot) return true;
     if (snapshot.stale) return true;
@@ -180,6 +275,11 @@ export function WeatherCard({ className = '' }: WeatherCardProps) {
     const fetched = Date.parse(snapshot.fetchedAt);
     return !Number.isFinite(fetched) || Date.now() - fetched > STALE_AFTER_MS;
   }, [readError, snapshot]);
+
+  const changeDistrict = (id: string) => {
+    setDistrictId(id);
+    storeDistrict(id);
+  };
 
   if (loading && !snapshot) {
     return (
@@ -217,28 +317,50 @@ export function WeatherCard({ className = '' }: WeatherCardProps) {
     );
   }
 
-  const category = snapshot.category;
+  const currentTemperature = selectedDistrict?.temperature ?? snapshot.temperature;
+  const currentTemperatureUnit = selectedDistrict?.temperatureUnit || snapshot.temperatureUnit;
+  const currentPlace = selectedDistrict
+    ? districtLabel(selectedDistrict)
+    : snapshot.temperaturePlace;
+  const warnings = snapshot.warnings || [];
+
   return (
     <section className={`card weather-card${stale ? ' is-stale' : ''} ${className}`.trim()} aria-label="香港天文台天氣">
       <div className="weather-head">
         <div className="weather-heading">
-          <div className="eyebrow">Hong Kong Observatory / live cache</div>
+          <div className="eyebrow">HKO / 現在</div>
           <div className="weather-condition">{snapshot.condition}</div>
           <div className="weather-place">
-            {snapshot.temperaturePlace}
+            {currentPlace}
             {snapshot.conditionCode > 0 ? <span className="weather-code"> · {snapshot.conditionCode}</span> : null}
           </div>
+          {snapshot.districts.length ? (
+            <label className="weather-district">
+              <span>分區</span>
+              <select
+                value={selectedDistrict?.id || districtId}
+                onChange={(event) => changeDistrict(event.target.value)}
+                aria-label="選擇天氣分區"
+              >
+                {snapshot.districts.map((district) => (
+                  <option value={district.id} key={district.id}>
+                    {district.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
         </div>
         <div className="weather-glyph-wrap">
-          <WeatherGlyph category={category} />
+          <WeatherGlyph category={snapshot.category} />
         </div>
       </div>
 
       <div className="weather-readings">
         <div className="weather-reading">
           <span className="weather-reading-value">
-            {formatReading(snapshot.temperature)}
-            <small>{temperatureUnit(snapshot.temperatureUnit)}</small>
+            {formatReading(currentTemperature)}
+            <small>{temperatureUnit(currentTemperatureUnit)}</small>
           </span>
           <span className="weather-reading-label">氣溫</span>
         </div>
@@ -251,6 +373,29 @@ export function WeatherCard({ className = '' }: WeatherCardProps) {
         </div>
       </div>
 
+      {selectedDistrict?.rainfall !== null && selectedDistrict?.rainfall !== undefined ? (
+        <div className="weather-rain">
+          {selectedDistrict.name} 雨量 {formatReading(selectedDistrict.rainfall)}
+          {selectedDistrict.rainfallUnit === 'mm' ? ' mm' : ` ${selectedDistrict.rainfallUnit}`}
+        </div>
+      ) : null}
+
+      {warnings.length ? (
+        <div className="weather-warnings" aria-label="天氣警告">
+          {warnings.map((warning) => (
+            <span className="weather-warning-chip" key={warning.code || warning.name}>
+              {warning.name || warning.code}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {snapshot.forecast ? (
+        <ForecastBlock forecast={snapshot.forecast} />
+      ) : (
+        <div className="weather-forecast-missing">預報資料更新中。</div>
+      )}
+
       {snapshot.quoteText ? (
         <blockquote className="weather-quote">
           <p>「{snapshot.quoteText}」</p>
@@ -259,7 +404,7 @@ export function WeatherCard({ className = '' }: WeatherCardProps) {
       ) : null}
 
       <div className="weather-foot">
-        <span>天文台更新 {formatUpdated(snapshot)}</span>
+        <span>觀測更新 {formatUpdated(snapshot)}</span>
         {stale ? <span className="weather-stale">天氣資料更新中</span> : <span className="weather-live">已同步</span>}
       </div>
     </section>

@@ -53,6 +53,48 @@ export type WeatherCategory =
   | 'hot'
   | 'thunder';
 
+export interface WeatherDistrictReading {
+  id: string;
+  name: string;
+  station: string;
+  temperature: number | null;
+  temperatureUnit: string;
+  rainfall: number | null;
+  rainfallUnit: string;
+}
+
+export interface WeatherForecastDay {
+  date: string;
+  week: string;
+  weather: string;
+  wind: string;
+  minTemp: number | null;
+  maxTemp: number | null;
+  minHumidity: number | null;
+  maxHumidity: number | null;
+  iconCode: number;
+  psr: string;
+}
+
+export interface WeatherForecast {
+  period: string;
+  description: string;
+  outlook: string;
+  generalSituation: string;
+  updateTime: string;
+  days: WeatherForecastDay[];
+}
+
+export interface WeatherWarning {
+  name: string;
+  code: string;
+  type: string;
+  actionCode: string;
+  issueTime: string;
+  updateTime: string;
+  expireTime: string;
+}
+
 /** Global cache written by the backend. The browser never calls HKO. */
 export interface WeatherSnapshot {
   condition: string;
@@ -68,6 +110,9 @@ export interface WeatherSnapshot {
   quoteSource: string;
   weatherUpdateTime: string;
   iconUpdateTime?: string;
+  forecast?: WeatherForecast | null;
+  warnings: WeatherWarning[];
+  districts: WeatherDistrictReading[];
   fetchedAt: string;
   lastAttemptAt?: string;
   lastError?: string;

@@ -1,9 +1,9 @@
-name: Weather cache sync
+name: Weather cache sync (manual fallback)
 
+# Primary scheduler: Cloudflare Worker cron in worker/wrangler.toml.
+# This workflow is kept as a manual fallback only; do not re-add a schedule
+# while the Worker cron is active or the cache will be refreshed twice.
 on:
-  schedule:
-    # GitHub Actions cron is UTC. Every 30 minutes; actual start may be delayed.
-    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:

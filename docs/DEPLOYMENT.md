@@ -166,29 +166,41 @@ Manual smoke checks after publishing:
 20. Test a pasted `BEGIN:VCALENDAR…END:VCALENDAR` source with **只匯入一次**; confirm it still works without enabling auto-sync.
 21. Theme: switch 跟隨系統 / Octavarium / Train of Thought, toggle light/dark and background texture. Confirm every page and the module-2 timer/winner surfaces change, then reload and check `userPreferences/{uid}`.
 22. Calendar colours: change all five category colours in Settings, confirm full-width calendar bars, Dashboard horizon tags and the countdown card use them, then switch skin and confirm the colours do not reset.
-23. Weather card: run **Actions → Weather cache sync → Run workflow**, confirm `weather/current` contains a condition, temperature, humidity, `quoteText` and `quoteSource`, then reload the dashboard. Temporarily block HKO or force a failed run and confirm the previous card remains with `天氣資料更新中`.
+23. Weather card: deploy the Worker cron, confirm `weather/current` contains `stale: false`, `districts` (18), `forecast`, `warnings`, `quoteText` and `quoteSource`, then reload the dashboard. Change the district selector and confirm temperature/rainfall change; expand **9 日預報** and confirm forecast rows render. Temporarily block HKO or force a failed run and confirm the previous card remains with `天氣資料更新中`.
 
-## 5b. Enable HKO weather cache (Spark path)
+## 5b. Enable HKO weather cache (Cloudflare Worker preferred)
 
 The dashboard weather card reads only `weather/current`; the browser never calls
-HKO. On Spark, refresh it with [../.github/workflows/weather-sync.yml](../.github/workflows/weather-sync.yml) every 30 minutes:
+HKO. The primary scheduler is the Cloudflare Worker cron in
+[../worker/src/weather.ts](../worker/src/weather.ts), every 5 minutes. It fetches
+`rhrread` + `flw` + `fnd` + `warnsum`.
 
-1. Reuse the same `FIREBASE_SERVICE_ACCOUNT` secret and `roles/datastore.user`
-   service account as the iCal runner.
-2. Publish the updated `firestore.rules` (signed-in read of `weather/{docId}`;
+1. Reuse the same service-account JSON and `roles/datastore.user` as the iCal
+   runner; add it to the Worker:
+   ```bash
+   cd worker
+   npx wrangler secret put FIREBASE_SERVICE_ACCOUNT
+   ```
+2. Set `FIREBASE_PROJECT_ID = "dsefinalcount"` in `worker/wrangler.toml`.
+3. Publish the updated `firestore.rules` (signed-in read of `weather/{docId}`;
    browser writes denied).
-3. Push, then run **Actions → Weather cache sync → Run workflow**.
-4. Confirm `weather/current` contains `stale: false`, `temperature`,
-   `humidity`, `quoteText`, `quoteSource` and `fetchedAt`.
+4. Deploy and tail:
+   ```bash
+   npx wrangler deploy
+   npx wrangler tail
+   ```
+5. Confirm `weather/current` contains `stale: false`, `districts` (18),
+   `forecast.days`, `warnings`, `quoteText`, `quoteSource` and `fetchedAt`.
 
-On Blaze, deploy the optional scheduler instead:
+The GitHub Actions weather workflow is **manual-only** fallback. On Blaze, the
+Cloud Function path remains available:
 
 ```bash
 firebase deploy --only functions:syncWeather --config firebase.functions.json
 ```
 
-Do not run both schedulers. Full data model, quote mapping and failure behaviour:
-[WEATHER.md](WEATHER.md).
+Do not run the Worker cron and Cloud Function scheduler together. Full data
+model, district mapping and failure behaviour: [WEATHER.md](WEATHER.md).
 
 ### Indexes
 
@@ -354,12 +366,13 @@ Close to the localStorage cap. Export a JSON backup and delete old images. Mista
 
 ### Weather card says 天氣資料更新中
 
-- First run: execute **Actions → Weather cache sync → Run workflow**; it writes
-  `weather/current`.
+- Check the Cloudflare Worker `npx wrangler tail` for `[weather] ok` or
+  `[weather] failed`; manual fallback is **Actions → Weather cache sync (manual
+  fallback) → Run workflow**.
 - Confirm `firestore.rules` is published; signed-in clients need read access to
   `weather/current`.
 - If `lastError` is present but `fetchedAt` still exists, the backend retained
-  the previous card intentionally; check the Actions log for the HKO HTTP error.
+  the previous card intentionally; check the Worker log for the HKO HTTP error.
 - If `condition` looks wrong, check `conditionCode`; HKO `rhrread` supplies an
   icon code, and the backend maps it to the official HKO icon caption.
 - GitHub cron can be delayed; use the manual run when testing.

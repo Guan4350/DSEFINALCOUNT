@@ -7,15 +7,16 @@ workers_dev = true
 # origin, e.g. "https://your-name.github.io". Local dev may add localhost.
 [vars]
 APP_ORIGIN = "http://localhost:5173"
-FIREBASE_PROJECT_ID = "replace-with-your-project-id"
+FIREBASE_PROJECT_ID = "dsefinalcount"
 GOOGLE_REDIRECT_URI = ""
 WEBHOOK_BASE_URL = ""
 ALLOWED_CALDAV_HOSTS = ""
 
-# Cron polling for CalDAV (iCloud has no webhook). Keep it modest to protect
-# the Spark quota. Google Calendar uses OAuth push channels when configured.
+# Weather: HKO rhrread/flw/fnd/warnsum cache every 5 minutes.
+# CalDAV: iCloud has no webhook; keep the existing 15-minute poll.
+# The scheduled handler dispatches by event.cron.
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/5 * * * *", "*/15 * * * *"]
 
 # Required secrets (wrangler secret put ...):
 #   FIREBASE_SERVICE_ACCOUNT  entire service-account JSON (Firestore Admin)

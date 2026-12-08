@@ -12,6 +12,7 @@ import {
 } from './sync';
 import { buildGoogleAuthUrl, exchangeGoogleCode } from './google';
 import { verifyState } from './crypto';
+import { refreshWeather } from './weather';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -370,7 +371,12 @@ app.onError((error, c) => {
   return c.json({ error: message.slice(0, 500) }, status);
 });
 
-async function scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+async function scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  if (event.cron === '*/5 * * * *') {
+    ctx.waitUntil(refreshWeather(env));
+    return;
+  }
+
   const fs = new Firestore(env);
   const due = await listDueConnections(fs);
   for (const item of due.slice(0, 8)) {
