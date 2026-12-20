@@ -192,11 +192,9 @@ HKO. The primary scheduler is the Cloudflare Worker cron in
 5. Confirm `weather/current` contains `stale: false`, `districts` (18),
    `forecast.days`, `warnings`, `quoteText`, `quoteSource` and `fetchedAt`.
 
-Until the Worker is deployed, [../.github/workflows/weather-sync.yml](../.github/workflows/weather-sync.yml)
-is scheduled every 15 minutes as an automatic fallback, so the card continues
-to update without manual workflow runs. After confirming `npx wrangler tail`
-shows `[weather] ok`, remove the schedule from that workflow (keep
-`workflow_dispatch`) to avoid double refreshes.
+The Worker cron is the primary scheduler. After confirming `npx wrangler tail`
+shows `[weather] ok`, [../.github/workflows/weather-sync.yml](../.github/workflows/weather-sync.yml)
+is kept manual-only (`workflow_dispatch`) to avoid double refreshes.
 
 On Blaze, the Cloud Function path remains available:
 
@@ -374,7 +372,7 @@ Close to the localStorage cap. Export a JSON backup and delete old images. Mista
 
 - Check the Cloudflare Worker `npx wrangler tail` for `[weather] ok` or
   `[weather] failed`; the GitHub Actions fallback is **Actions → Weather cache
-  sync → Run workflow** (and is scheduled every 15 minutes).
+  sync → Run workflow** (manual fallback; the Worker cron is primary).
 - Confirm `firestore.rules` is published; signed-in clients need read access to
   `weather/current`.
 - If `lastError` is present but `fetchedAt` still exists, the backend retained

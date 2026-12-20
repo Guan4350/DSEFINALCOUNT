@@ -81,17 +81,16 @@ non-HKO.
 | Plan | Scheduler | Entry point | Interval |
 | --- | --- | --- | --- |
 | **Spark / preferred** | **Cloudflare Worker cron** | `worker/src/weather.ts` | **5 minutes** |
-| Automatic Spark fallback | GitHub Actions | `scripts/weather-sync/sync.js` | **15 minutes** (best-effort) |
+| Manual fallback | GitHub Actions | `scripts/weather-sync/sync.js` | manual only |
 | Blaze (optional) | Cloud Functions v2 | `functions/weather.js` → `syncWeather` | 30 minutes |
 
 The Worker path is the primary one. It has no Cloud Functions cold start and
-fits the free Worker plan at 288 scheduled runs/day. While the Worker has not
-been deployed yet, the GitHub Actions workflow is automatically scheduled every
-15 minutes so the card does not go stale.
+fits the free Worker plan at 288 scheduled runs/day. The Worker cron has been
+verified on `king`; the GitHub Actions weather workflow is kept manual-only so
+the same cache is not refreshed twice.
 
-Do **not** run the Worker cron, GitHub Actions schedule and Cloud Function
-scheduler together against the same cache. Once the Worker is verified, change
-`.github/workflows/weather-sync.yml` back to `workflow_dispatch` only.
+Do **not** run the Worker cron and Cloud Function scheduler together against
+the same cache.
 
 ## Cached document
 
@@ -218,19 +217,18 @@ firebase deploy --only functions:syncWeather --config firebase.functions.json
 The function is `asia-east1`, `every 30 minutes`, `Asia/Hong_Kong`, 256 MiB,
 60-second timeout. Do not enable it while the Worker cron is active.
 
-## Deploy — GitHub Actions (automatic fallback)
+## Deploy — GitHub Actions (manual fallback)
 
-`.github/workflows/weather-sync.yml` is scheduled every 15 minutes so automatic
-updates work even before the Worker is deployed. It can also be run manually:
+`.github/workflows/weather-sync.yml` is now manual-only because the Worker cron
+is the active 5-minute scheduler:
 
 ```text
 Actions → Weather cache sync → Run workflow
 ```
 
 The script uses the same `functions/weather-core.js` and
-`FIREBASE_SERVICE_ACCOUNT` secret. After the Worker is verified, remove the
-schedule from this workflow (keep `workflow_dispatch`) to avoid duplicate
-refresh runs.
+`FIREBASE_SERVICE_ACCOUNT` secret. It is useful for debugging or when the
+Worker cron is unavailable.
 
 ## Rules
 

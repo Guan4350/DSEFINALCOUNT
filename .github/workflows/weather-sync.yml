@@ -1,12 +1,8 @@
-name: Weather cache sync
+name: Weather cache sync (manual fallback)
 
-# Automatic fallback while the Cloudflare Worker cron is not deployed.
-# GitHub Actions schedules are best-effort and may be delayed.
-# Once the Worker cron is verified, remove this schedule (keep
-# workflow_dispatch) or delete this workflow to avoid double refreshes.
+# The Cloudflare Worker cron is now the primary scheduler (every 5 minutes).
+# Keep this workflow manual-only so weather/current is not refreshed twice.
 on:
-  schedule:
-    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
