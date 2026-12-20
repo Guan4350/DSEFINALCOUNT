@@ -157,7 +157,9 @@ paths see the change.
 ## Deploy — Cloudflare Worker (preferred)
 
 The Worker already contains the Firestore Admin REST helper and service-account
-JWT exchange in `worker/src/firestore.ts`.
+JWT exchange in `worker/src/firestore.ts`. Its `worker/wrangler.toml` name is
+`king` to match the currently deployed Worker; change that name if you want a
+different Worker.
 
 ### Option A: deploy from GitHub Actions
 
