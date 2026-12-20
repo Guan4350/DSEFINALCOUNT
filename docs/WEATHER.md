@@ -81,14 +81,17 @@ non-HKO.
 | Plan | Scheduler | Entry point | Interval |
 | --- | --- | --- | --- |
 | **Spark / preferred** | **Cloudflare Worker cron** | `worker/src/weather.ts` | **5 minutes** |
+| Automatic Spark fallback | GitHub Actions | `scripts/weather-sync/sync.js` | **15 minutes** (best-effort) |
 | Blaze (optional) | Cloud Functions v2 | `functions/weather.js` → `syncWeather` | 30 minutes |
-| Manual fallback | GitHub Actions | `scripts/weather-sync/sync.js` | manual only |
 
 The Worker path is the primary one. It has no Cloud Functions cold start and
-fits the free Worker plan at 288 scheduled runs/day.
+fits the free Worker plan at 288 scheduled runs/day. While the Worker has not
+been deployed yet, the GitHub Actions workflow is automatically scheduled every
+15 minutes so the card does not go stale.
 
-Do **not** run the Worker cron, Cloud Function scheduler and manual workflow
-together against the same cache.
+Do **not** run the Worker cron, GitHub Actions schedule and Cloud Function
+scheduler together against the same cache. Once the Worker is verified, change
+`.github/workflows/weather-sync.yml` back to `workflow_dispatch` only.
 
 ## Cached document
 
@@ -156,6 +159,19 @@ paths see the change.
 The Worker already contains the Firestore Admin REST helper and service-account
 JWT exchange in `worker/src/firestore.ts`.
 
+### Option A: deploy from GitHub Actions
+
+Add repository secrets:
+
+- `CLOUDFLARE_API_TOKEN` — Workers Scripts: Edit
+- `CLOUDFLARE_ACCOUNT_ID`
+- `FIREBASE_SERVICE_ACCOUNT` — existing service-account JSON
+
+Then run **Actions → Deploy weather Worker → Run workflow**. The workflow uploads
+the Firebase secret and deploys the Worker + cron triggers.
+
+### Option B: deploy locally
+
 ```bash
 cd worker
 npx wrangler login
@@ -200,17 +216,19 @@ firebase deploy --only functions:syncWeather --config firebase.functions.json
 The function is `asia-east1`, `every 30 minutes`, `Asia/Hong_Kong`, 256 MiB,
 60-second timeout. Do not enable it while the Worker cron is active.
 
-## Deploy — GitHub Actions (manual fallback only)
+## Deploy — GitHub Actions (automatic fallback)
 
-`.github/workflows/weather-sync.yml` no longer has a schedule. It can still be
-run manually for debugging:
+`.github/workflows/weather-sync.yml` is scheduled every 15 minutes so automatic
+updates work even before the Worker is deployed. It can also be run manually:
 
 ```text
-Actions → Weather cache sync (manual fallback) → Run workflow
+Actions → Weather cache sync → Run workflow
 ```
 
 The script uses the same `functions/weather-core.js` and
-`FIREBASE_SERVICE_ACCOUNT` secret.
+`FIREBASE_SERVICE_ACCOUNT` secret. After the Worker is verified, remove the
+schedule from this workflow (keep `workflow_dispatch`) to avoid duplicate
+refresh runs.
 
 ## Rules
 

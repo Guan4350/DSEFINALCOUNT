@@ -105,7 +105,7 @@ The workflow runs hourly (`0 * * * *`), handles up to 25 enabled users sequentia
 
 ### HKO weather cache deployment
 
-The card uses **one global cache document**, not per-user API calls. The primary scheduler is the **Cloudflare Worker cron** in [worker/src/weather.ts](worker/src/weather.ts) every 5 minutes. It fetches `rhrread` (current + 18-district readings), `flw` (short forecast), `fnd` (9-day) and `warnsum` (warnings). The optional Blaze path is `syncWeather` in [functions/weather.js](functions/weather.js); the GitHub Actions weather workflow is **manual-only** fallback.
+The card uses **one global cache document**, not per-user API calls. The primary scheduler is the **Cloudflare Worker cron** in [worker/src/weather.ts](worker/src/weather.ts) every 5 minutes. It fetches `rhrread` (current + 18-district readings), `flw` (short forecast), `fnd` (9-day) and `warnsum` (warnings). Until the Worker is deployed, [.github/workflows/weather-sync.yml](.github/workflows/weather-sync.yml) is scheduled every 15 minutes as an automatic fallback. The optional Blaze path is `syncWeather` in [functions/weather.js](functions/weather.js).
 
 1. Publish the updated `firestore.rules` (signed-in read of `weather/{docId}`; writes denied).
 2. Deploy the Worker with `FIREBASE_SERVICE_ACCOUNT` and `FIREBASE_PROJECT_ID` set.
@@ -116,6 +116,8 @@ cd worker
 npx wrangler secret put FIREBASE_SERVICE_ACCOUNT
 npx wrangler deploy
 ```
+
+Or add `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` repository secrets and run **Actions → Deploy weather Worker**. Once the Worker is verified, remove the schedule from `weather-sync.yml` (keep manual dispatch) to avoid double refreshes.
 
 The browser never calls HKO. If the backend fails, the old document is kept and the card shows `天氣資料更新中`. Full details: [docs/WEATHER.md](docs/WEATHER.md).
 
