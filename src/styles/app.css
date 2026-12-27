@@ -153,8 +153,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  min-height: var(--topbar);
-  padding: 0 30px;
+  min-height: calc(var(--topbar) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 30px 0;
   border-bottom: 1px solid var(--line);
   background: var(--topbar-bg);
 }
@@ -2452,6 +2452,8 @@
     left: 0;
     top: 0;
     width: min(82vw, 290px);
+    height: 100dvh;
+    padding-top: calc(26px + env(safe-area-inset-top, 0px));
     transform: translateX(-102%);
     transition: transform 180ms ease;
     border-right: 1px solid var(--line-strong);
@@ -2467,7 +2469,7 @@
   }
 
   .topbar {
-    padding: 0 18px;
+    padding: env(safe-area-inset-top, 0px) 18px 0;
   }
 
   .page {
@@ -6509,6 +6511,16 @@ html[data-texture='on'][data-skin='train'] body::after {
   height: min(68vh, 760px);
   border: 1px solid var(--line);
   background: var(--surface-sunken);
+}
+
+.library-pdf-viewer {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.library-pdf-viewer canvas {
+  display: block;
 }
 
 .library-preview-meta {

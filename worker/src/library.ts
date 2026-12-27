@@ -499,6 +499,21 @@ function parseRangeHeader(header: string): R2Range {
   return { offset, length: end - offset + 1 };
 }
 
+function applyFileCors(headers: Headers, env: Env, origin: string | undefined): void {
+  if (!origin) return;
+  const allowed = (env.APP_ORIGIN || '')
+    .split(',')
+    .map((value) => value.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  if (!allowed.includes(origin)) return;
+  headers.set('Access-Control-Allow-Origin', origin);
+  headers.set('Vary', 'Origin');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    'Content-Length, Content-Range, Content-Disposition, Accept-Ranges',
+  );
+}
+
 function fileHeaders(
   contentType: string,
   disposition: 'inline' | 'attachment',
@@ -509,6 +524,7 @@ function fileHeaders(
   headers.set('Content-Disposition', contentDisposition(disposition, fileName));
   headers.set('Cache-Control', 'private, no-store, max-age=0');
   headers.set('Accept-Ranges', 'bytes');
+  headers.set('Content-Encoding', 'identity');
   headers.set('X-Content-Type-Options', 'nosniff');
   return headers;
 }
@@ -972,6 +988,7 @@ libraryRoutes.on(['GET', 'HEAD'], '/file', async (c) => {
       payload.disposition,
       payload.fileName,
     );
+    applyFileCors(headers, c.env, c.req.header('origin'));
     headers.set('Content-Length', String(head.size));
     return new Response(null, { status: 200, headers });
   }
@@ -998,6 +1015,7 @@ libraryRoutes.on(['GET', 'HEAD'], '/file', async (c) => {
       payload.disposition,
       payload.fileName,
     );
+    applyFileCors(headers, c.env, c.req.header('origin'));
     const actual = object.range;
     const actualOffset = actual && 'offset' in actual ? actual.offset : undefined;
     const actualLength = actual && 'length' in actual ? actual.length : undefined;
@@ -1022,6 +1040,7 @@ libraryRoutes.on(['GET', 'HEAD'], '/file', async (c) => {
     payload.disposition,
     payload.fileName,
   );
+  applyFileCors(headers, c.env, c.req.header('origin'));
   headers.set('Content-Length', String(object.size));
   return new Response(object.body, { status: 200, headers });
 });

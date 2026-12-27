@@ -2,6 +2,8 @@ name = "king"
 main = "src/index.ts"
 compatibility_date = "2025-10-01"
 workers_dev = true
+# Allow Cloudflare to expose the per-version / preview alias URL for review.
+preview_urls = true
 
 # Public front-end origin(s). Comma-separated. Set this to your GitHub Pages
 # origin, e.g. "https://your-name.github.io". Local dev may add localhost.

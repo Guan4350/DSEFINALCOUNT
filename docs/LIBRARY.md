@@ -68,15 +68,16 @@ users/{uid}/library/{recordId}
 
 ## 預覽、下載、刪除
 
-- 預覽：`POST /api/library/sign-read` 取得 1 小時 URL，圖片以 `<img>`、PDF 以 `<iframe>` 內嵌顯示。圖片與 PDF 快取封面的列表縮圖 URL 每 45 分鐘重新簽發。
+- 預覽：`POST /api/library/sign-read` 取得 1 小時 URL，圖片以 `<img>`、PDF 以 Lector PDFium engine（tile 渲染 + HTTP Range）內嵌顯示；engine 無法啟動時自動退回同一個 URL 的 `<iframe>`。圖片與 PDF 快取封面的列表縮圖 URL 每 45 分鐘重新簽發。
 - 完整預覽的預簽 URL 會快取約 55 分鐘；列表載入時會預簽最近 12 個 PDF，桌面 hover PDF 卡片時亦會先行簽名，之後點擊可直接使用快取，不必再等一次簽名請求。
-- 移動端／iPad 的預覽 modal 會保留 safe-area padding，貼合 viewport 並讓 header／footer 固定、內容區可滾動；圖片支援雙指縮放及放大後單指拖動，PDF 由瀏覽器原生 viewer 支援縮放。
-- 移動端在 PDF 載入期間會先顯示已快取的卡片封面及「正在載入 PDF…」，PDF iframe 載入後再取代；桌面維持原本的 modal 外觀。
-- Worker 的檔案 route 對一般 GET 只用一次 R2 `get`（不再先 `head`），Range 亦以同一個 `get` 回傳實際 range 與 Content-Range，減少 PDF viewer 的遠端請求延遲。
+- 移動端／iPad 的預覽 modal 會保留 safe-area padding 與外圍 margin（背景頁面仍可見），header／footer 固定、內容區可滾動；圖片支援雙指縮放及放大後單指拖動，PDF engine 內建雙指縮放、拖動及 fit-page。iPhone 的 topbar／sidebar 會避開 `safe-area-inset-top`。
+- 移動端在 PDF 首次繪製前會先顯示已快取的卡片封面及「正在載入 PDF…」，engine 首次 `painted` 後再取代；engine 失敗時退回 iframe。桌面 modal 版面保持原本外觀。
+- Worker 的檔案 route 對一般 GET 只用一次 R2 `get`（不再先 `head`），Range 亦以同一個 `get` 回傳實際 range 與 Content-Range；成功回應會帶 CORS 與 `Content-Encoding: identity`，供跨網域的 Range PDF engine 使用。
 - 下載：同一 API 加上 `download: true`，Worker 回傳 `Content-Disposition: attachment`。
 - 刪除：`DELETE /api/library/records/{recordId}`，先驗 owner 與 key 前綴，再刪 R2 物件，最後刪 Firestore metadata。
 - 所有 URL 都是 Worker 簽發的短效 HS256 JWT；**沒有** 永久公開連結，也不需要把 R2 bucket 設成公開。
-- PDF 預覽支援 HTTP Range，瀏覽器可分段讀取。
+- PDF 預覽使用 `@anaralabs/lector-engine`：PDFium WASM workers 以 512px tiles 繪製、WebGL2 compositor（無 GPU 時 Canvas 2D）、HTTP Range 分段讀取、按 devicePixelRatio 保持文字與掃描試卷清晰；預設 `fit-page`。
+- 有 PDF 的錯題庫頁會在背景預熱 PDFium workers（500ms 後，沒有 PDF 不會下載）；首次開啟預覽可省去 WASM 編譯與 worker boot。頁面 unmount 時會清走未被 viewer 認領的 standby workers。
 
 ## 用量與停止上傳
 

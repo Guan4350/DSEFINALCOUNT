@@ -15,4 +15,12 @@ export default defineConfig(() => ({
     sourcemap: false,
     chunkSizeWarningLimit: 1400,
   },
+  // @anaralabs/lector-engine publishes its own PDFium wasm + module workers
+  // through Vite-only ?url imports; pre-bundling would break those URLs.
+  worker: {
+    format: 'es' as const,
+  },
+  optimizeDeps: {
+    exclude: ['@anaralabs/lector-engine'],
+  },
 }));

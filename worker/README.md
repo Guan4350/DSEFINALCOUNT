@@ -89,6 +89,7 @@ Edit the non-secret values in `wrangler.toml`:
 - CalDAV URLs must be HTTPS and not literal private hosts; use `ALLOWED_CALDAV_HOSTS` to lock down.
 - Credentials are encrypted; status responses never include secrets.
 - Library keys must start with the caller's `users/{uid}/library/`; signed URLs last 1 hour and are HMAC-signed, never permanent public links.
+- File responses support single Range requests, return `Content-Encoding: identity`, and expose `Content-Range`/`Content-Length`/`Accept-Ranges` with CORS for the configured app origins. The PDF engine needs this for partial loading.
 - Library uploads and PDF-cover uploads are refused at 9 GiB (90% of the 10 GiB free tier), checked by the browser, at presign, and again at PUT. Preview/download/delete remain available.
 - PDF covers use separate owner-scoped keys (`{recordId}.thumb-auto` for PDF page 1 and `{recordId}.thumb-manual` for a user cover; legacy `.thumb` is still accepted). Manual covers have priority and auto jobs are refused once a manual cover exists. Deleting a record deletes all cover variants.
 - No generic outbound proxy route.

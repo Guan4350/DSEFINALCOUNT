@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@anaralabs/lector-engine':
+        specifier: 0.10.2
+        version: 0.10.2(react@19.3.1)
       '@fullcalendar/core':
         specifier: 6.1.19
         version: 6.1.19
@@ -78,6 +81,14 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
+
+  '@anaralabs/lector-engine@0.10.2':
+    resolution: {integrity: sha512-RmOoRI01DaUiJnN2CEPyw9FfIcKKESYwa33dUEpQkaHdNIkyRLKLrILuCQfQEr2F4q6B2MKNjDhKfChklbz/Kg==}
+    peerDependencies:
+      react: '>=18'
+    peerDependenciesMeta:
+      react:
+        optional: true
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -1429,6 +1440,10 @@ packages:
 snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
+
+  '@anaralabs/lector-engine@0.10.2(react@19.3.1)':
+    optionalDependencies:
+      react: 19.3.1
 
   '@babel/code-frame@7.29.7':
     dependencies:

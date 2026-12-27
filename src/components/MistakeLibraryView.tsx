@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Subject } from '../types';
 import { useApp } from '../contexts/AppContext';
 import { formatDate, todayISO } from '../lib/date';
+import { disposePdfWarmup, warmPdfEngine } from '../lib/pdfEngine';
 import { ELECTIVE_PLACEHOLDER_ID, subjectGroups } from '../lib/subjects';
 import {
   LIBRARY_WORKER_CONFIGURED,
@@ -27,6 +28,7 @@ import {
 } from '../lib/library';
 import { Modal } from './Modal';
 import { Icon } from './Icons';
+import { PdfPreviewViewer } from './PdfPreviewViewer';
 import { ZoomableImage } from './ZoomableImage';
 
 function messageFor(error: unknown): string {
@@ -116,6 +118,7 @@ export function MistakeLibraryView() {
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewFrameLoaded, setPreviewFrameLoaded] = useState(false);
+  const [pdfViewerFallback, setPdfViewerFallback] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const previewUrlCache = useRef<Record<string, { url: string; expiresAt: number; version: string }>>({});
   const previewUrlPending = useRef<Record<string, Promise<string>>>({});
@@ -190,6 +193,7 @@ export function MistakeLibraryView() {
     setPreviewRecord(null);
     setPreviewUrl('');
     setPreviewFrameLoaded(false);
+    setPdfViewerFallback(false);
     setPreviewError('');
     setCoverTarget(null);
     setCoverUpdatingId('');
@@ -355,6 +359,25 @@ export function MistakeLibraryView() {
       cancelled = true;
     };
   }, [records, user]);
+
+  /** Warm PDFium while the user browses PDF cards; only when a PDF exists. */
+  useEffect(() => {
+    if (!user || !LIBRARY_WORKER_CONFIGURED) return undefined;
+    if (!records.some((record) => record.fileType === 'pdf')) return undefined;
+    const timer = window.setTimeout(() => {
+      void warmPdfEngine();
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [records, user]);
+
+  useEffect(
+    () => () => {
+      disposePdfWarmup();
+    },
+    [],
+  );
 
   const subjectChoices = useMemo<Subject[]>(() => {
     const map = new Map<string, Subject>();
@@ -700,6 +723,7 @@ export function MistakeLibraryView() {
     setPreviewRecord(record);
     setPreviewUrl('');
     setPreviewFrameLoaded(false);
+    setPdfViewerFallback(false);
     setPreviewError('');
     setPreviewLoading(true);
     try {
@@ -736,6 +760,7 @@ export function MistakeLibraryView() {
     setPreviewRecord(null);
     setPreviewUrl('');
     setPreviewFrameLoaded(false);
+    setPdfViewerFallback(false);
     setPreviewError('');
     setPreviewLoading(false);
   };
@@ -1473,12 +1498,24 @@ export function MistakeLibraryView() {
             <div className="library-preview-stage">
               {previewRecord.fileType === 'pdf' ? (
                 <>
-                  <iframe
-                    className="library-pdf"
-                    src={previewUrl}
-                    title={previewRecord.title}
-                    onLoad={() => setPreviewFrameLoaded(true)}
-                  />
+                  {pdfViewerFallback ? (
+                    <iframe
+                      className="library-pdf"
+                      src={previewUrl}
+                      title={previewRecord.title}
+                      onLoad={() => setPreviewFrameLoaded(true)}
+                    />
+                  ) : (
+                    <PdfPreviewViewer
+                      url={previewUrl}
+                      fileSize={previewRecord.sizeBytes}
+                      onReady={() => setPreviewFrameLoaded(true)}
+                      onFallback={() => {
+                        setPdfViewerFallback(true);
+                        setPreviewFrameLoaded(false);
+                      }}
+                    />
+                  )}
                   {touchLayout && !previewFrameLoaded ? (
                     <div className="library-preview-loading" aria-hidden="true">
                       {previewPosterUrl ? <img src={previewPosterUrl} alt="" /> : null}

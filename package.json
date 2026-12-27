@@ -16,6 +16,7 @@
     "preflight:focus-tree": "node scripts/preflight-focus-tree.mjs"
   },
   "dependencies": {
+    "@anaralabs/lector-engine": "0.10.2",
     "@fullcalendar/core": "6.1.19",
     "@fullcalendar/daygrid": "6.1.19",
     "@fullcalendar/interaction": "6.1.19",
