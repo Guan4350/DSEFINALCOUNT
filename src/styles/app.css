@@ -6241,3 +6241,81 @@ html[data-texture='on'][data-skin='train'] body::after {
   }
 }
 
+.ical-feed-manager {
+  display: grid;
+  gap: 8px;
+}
+
+.ical-feed-list {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.ical-feed-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border-bottom: 1px solid var(--line-faint);
+}
+
+.ical-feed-row:last-child {
+  border-bottom: 0;
+}
+
+.ical-feed-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ical-feed-url {
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ical-feed-row .help {
+  margin-top: 3px;
+  font-size: 8.5px;
+}
+
+.ical-import-box {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.ical-import-box summary {
+  color: var(--muted);
+  font-size: 9px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ical-import-box summary::-webkit-details-marker {
+  display: none;
+}
+
+.ical-import-box summary::before {
+  display: inline-block;
+  margin-right: 5px;
+  content: "▸";
+  transition: transform 0.15s ease-out;
+}
+
+.ical-import-box[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.ical-import-box textarea {
+  margin: 8px 0;
+}
+

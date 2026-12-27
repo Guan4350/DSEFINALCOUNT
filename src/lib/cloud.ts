@@ -20,6 +20,7 @@ import {
 import type {
   AppData,
   CalendarEvent,
+  CalendarFeedStatus,
   CalendarSyncConfig,
   Checkin,
   LeaderboardEntry,
@@ -444,12 +445,33 @@ export async function removeSyncedEvent(uid: string, eventId: string): Promise<v
   recordUsage(0, 1);
 }
 
+function feedStatusesFromData(value: unknown): CalendarFeedStatus[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is DocumentData => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      url: asString(item.url),
+      feedId: asString(item.feedId),
+      lastSyncAt: asString(item.lastSyncAt) || undefined,
+      lastStatus: item.lastStatus === 'ok' ? 'ok' as const : 'error' as const,
+      lastError: asString(item.lastError) || undefined,
+      eventCount: Math.max(0, Math.round(asNumber(item.eventCount, 0))),
+      httpStatus: Math.max(0, Math.round(asNumber(item.httpStatus, 0))),
+    }))
+    .filter((item) => item.url || item.feedId);
+}
+
 export async function fetchCalendarSyncConfig(uid: string): Promise<CalendarSyncConfig | null> {
   if (!db) return null;
   const snapshot = await getDoc(doc(db, 'calendarSyncConfig', uid));
   recordUsage(1, 0);
   if (!snapshot.exists()) return null;
   const data = snapshot.data();
+  const legacyAutoUrl = asString(data.icalAutoUrl) || undefined;
+  const configuredUrls = Array.isArray(data.icalAutoUrls)
+    ? data.icalAutoUrls.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  const icalAutoUrls = Array.from(new Set(configuredUrls.length ? configuredUrls : legacyAutoUrl ? [legacyAutoUrl] : []));
   return {
     googleConnected: data.googleConnected === true,
     googleCalendarId: asString(data.googleCalendarId, 'primary') || 'primary',
@@ -459,7 +481,9 @@ export async function fetchCalendarSyncConfig(uid: string): Promise<CalendarSync
       ? data.icalUrls.filter((item): item is string => typeof item === 'string')
       : [],
     icalProxyUrl: asString(data.icalProxyUrl) || undefined,
-    icalAutoUrl: asString(data.icalAutoUrl) || undefined,
+    icalAutoUrl: legacyAutoUrl || icalAutoUrls[0] || undefined,
+    icalAutoUrls,
+    icalFeedStatuses: feedStatusesFromData(data.icalFeedStatuses),
     icalAutoEnabled: data.icalAutoEnabled === true,
     icalLastSyncAt: asString(data.icalLastSyncAt) || undefined,
     icalLastStatus: data.icalLastStatus === 'ok' || data.icalLastStatus === 'error' ? data.icalLastStatus : 'pending',
@@ -642,6 +666,8 @@ export async function saveCalendarSyncConfig(uid: string, config: CalendarSyncCo
     icalUrls: config.icalUrls.slice(0, 10),
     icalProxyUrl: config.icalProxyUrl || '',
     icalAutoUrl: config.icalAutoUrl || '',
+    icalAutoUrls: config.icalAutoUrls.slice(0, 20),
+    icalFeedStatuses: config.icalFeedStatuses || [],
     icalAutoEnabled: config.icalAutoEnabled === true,
     icalLastSyncAt: config.icalLastSyncAt || '',
     icalLastStatus: config.icalLastStatus || 'pending',

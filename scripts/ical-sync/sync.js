@@ -12,9 +12,11 @@ const admin = require('firebase-admin');
 const ICAL = require('ical.js');
 
 const MAX_USERS_PER_RUN = 25;
+const MAX_FEEDS_PER_USER = 20;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_BYTES = 5 * 1024 * 1024;
 const USER_GAP_MS = 350;
+const FEED_GAP_MS = 250;
 const DEFAULT_SUBJECTS = {
   chi: 'sub-chi',
   eng: 'sub-eng',
@@ -150,7 +152,7 @@ function mapSubject(summary) {
   return '';
 }
 
-function parseFeed(text, uid) {
+function parseFeed(text, uid, feedId) {
   const jcal = ICAL.parse(text);
   const root = new ICAL.Component(jcal);
   const calendars = root.name === 'vcalendar' ? [root] : root.getAllSubcomponents('vcalendar');
@@ -189,8 +191,12 @@ function parseFeed(text, uid) {
           ? allDay ? dateOnly(event.endDate) : hkLocal(event.endDate.toJSDate())
           : undefined;
         const externalId = event.uid || `${summary}-${start}`;
+        const id = feedId
+          ? `ical-${hashKey(`${feedId}:${externalId}`)}`
+          : `ical-${hashKey(externalId)}`;
         events.push({
-          id: `ical-${hashKey(externalId)}`,
+          id,
+          feedId: feedId || '',
           uid,
           title: summary.slice(0, 180),
           start,
@@ -227,6 +233,7 @@ function comparable(event) {
     event.location || '',
     event.rrule || '',
     event.externalId || '',
+    event.feedId || '',
   ].join('\u0001');
 }
 
@@ -248,69 +255,202 @@ async function commitBatch(db, ops) {
   }
 }
 
+function configuredFeedUrls(config, uid) {
+  const candidates = Array.isArray(config.icalAutoUrls) && config.icalAutoUrls.length
+    ? config.icalAutoUrls
+    : config.icalAutoUrl
+      ? [config.icalAutoUrl]
+      : [];
+  const urls = [];
+  for (const candidate of candidates) {
+    try {
+      const url = safeAutoUrl(candidate);
+      if (!urls.includes(url)) urls.push(url);
+    } catch (error) {
+      warn('skip invalid feed URL', {
+        uid,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (urls.length >= MAX_FEEDS_PER_USER) break;
+  }
+  return urls;
+}
+
+function feedIdFor(url) {
+  return `feed-${hashKey(url)}`;
+}
+
 async function syncUser(db, configDoc, runId) {
   const uid = configDoc.id;
   const started = Date.now();
   const config = configDoc.data();
-  const url = safeAutoUrl(config.icalAutoUrl);
-  const { text, httpStatus } = await fetchIcal(url);
-  const { events, warnings } = parseFeed(text, uid);
+  const urls = configuredFeedUrls(config, uid);
+  if (urls.length === 0) {
+    const existing = await existingIcsEvents(db, uid);
+    const ops = existing
+      .filter((item) => Boolean(item.data.feedId))
+      .map((item) => ({ type: 'delete', ref: item.ref }));
+    await commitBatch(db, ops);
+    await configDoc.ref.update({
+      icalAutoEnabled: false,
+      icalAutoUrls: [],
+      icalAutoUrl: '',
+      icalFeedStatuses: [],
+      icalLastSyncAt: new Date().toISOString(),
+      icalLastStatus: 'ok',
+      icalLastError: '',
+      icalLastEventCount: 0,
+      icalLastHttpStatus: 0,
+      icalLastDurationMs: Date.now() - started,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    log('cleaned', { runId, uid, removed: ops.length, durationMs: Date.now() - started });
+    return;
+  }
+  const legacyUrl = (() => {
+    try {
+      return config.icalAutoUrl ? safeAutoUrl(config.icalAutoUrl) : '';
+    } catch {
+      return '';
+    }
+  })();
   const existing = await existingIcsEvents(db, uid);
-  const existingByExternal = new Map(existing.map((item) => [String(item.data.externalId || ''), item]));
-  const seen = new Set();
+  const existingByFeed = new Map();
+  const legacyByExternal = new Map();
+  for (const item of existing) {
+    const data = item.data;
+    if (data.feedId) existingByFeed.set(`${data.feedId}|${data.externalId || ''}`, item);
+    else legacyByExternal.set(String(data.externalId || ''), item);
+  }
   const ops = [];
+  const feedStatuses = [];
+  const activeFeedIds = new Set();
   let added = 0;
   let updated = 0;
   let skipped = 0;
+  let removed = 0;
+  let totalEvents = 0;
+  let lastHttpStatus = 0;
 
-  for (const event of events) {
-    seen.add(event.externalId);
-    const previous = existingByExternal.get(event.externalId);
-    const payload = {
-      ...event,
-      subjectId: event.subjectId || previous?.data.subjectId || '',
-      paper: previous?.data.paper || '',
-    };
-    const ref = db.collection('userCalendarEvents').doc(`${uid}__${event.id}`);
-    if (!previous) {
-      ops.push({ type: 'set', ref, data: payload });
-      added += 1;
-    } else if (comparable(previous.data) !== comparable(payload)) {
-      ops.push({ type: 'set', ref, data: payload });
-      updated += 1;
-    } else {
-      skipped += 1;
+  for (const url of urls) {
+    const feedId = feedIdFor(url);
+    activeFeedIds.add(feedId);
+    try {
+      const { text, httpStatus } = await fetchIcal(url);
+      lastHttpStatus = httpStatus;
+      const { events, warnings } = parseFeed(text, uid, feedId);
+      const seen = new Set();
+      for (const event of events) {
+        seen.add(event.externalId);
+        const previous = existingByFeed.get(`${feedId}|${event.externalId}`)
+          || (url === legacyUrl ? legacyByExternal.get(event.externalId) : undefined);
+        const payload = {
+          ...event,
+          feedId,
+          subjectId: event.subjectId || previous?.data.subjectId || '',
+          paper: previous?.data.paper || '',
+        };
+        const ref = previous
+          ? previous.ref
+          : db.collection('userCalendarEvents').doc(`${uid}__${event.id}`);
+        if (!previous) {
+          ops.push({ type: 'set', ref, data: payload });
+          added += 1;
+        } else if (comparable(previous.data) !== comparable(payload)) {
+          ops.push({ type: 'set', ref, data: payload });
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+      }
+
+      for (const item of existing) {
+        const data = item.data;
+        const externalId = String(data.externalId || '');
+        if (data.feedId === feedId && !seen.has(externalId)) {
+          ops.push({ type: 'delete', ref: item.ref });
+          removed += 1;
+        }
+        if (!data.feedId && url === legacyUrl && !seen.has(externalId)) {
+          ops.push({ type: 'delete', ref: item.ref });
+          removed += 1;
+        }
+      }
+
+      totalEvents += events.length;
+      feedStatuses.push({
+        url,
+        feedId,
+        lastSyncAt: new Date().toISOString(),
+        lastStatus: 'ok',
+        lastError: warnings[0] ? warnings[0].slice(0, 500) : '',
+        eventCount: events.length,
+        httpStatus,
+      });
+      log('ok', {
+        runId,
+        uid,
+        feedId,
+        url,
+        httpStatus,
+        events: events.length,
+        added,
+        updated,
+        removed,
+        skipped,
+        warnings: warnings.slice(0, 3),
+        durationMs: Date.now() - started,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      feedStatuses.push({
+        url,
+        feedId,
+        lastSyncAt: new Date().toISOString(),
+        lastStatus: 'error',
+        lastError: message.slice(0, 500),
+        eventCount: 0,
+        httpStatus: 0,
+      });
+      failLog('feed failed', { runId, uid, feedId, url, error: message });
     }
+    await sleep(FEED_GAP_MS);
   }
 
-  let removed = 0;
   for (const item of existing) {
-    if (!seen.has(String(item.data.externalId || ''))) {
+    const feedId = item.data.feedId;
+    if (feedId && !activeFeedIds.has(feedId)) {
       ops.push({ type: 'delete', ref: item.ref });
       removed += 1;
     }
   }
 
   await commitBatch(db, ops);
+  const failed = feedStatuses.filter((status) => status.lastStatus === 'error');
+  const warnings = feedStatuses.find((status) => status.lastError && status.lastStatus === 'ok');
   await configDoc.ref.update({
+    icalAutoUrls: urls,
+    icalAutoUrl: urls[0] || '',
+    icalFeedStatuses: feedStatuses,
     icalLastSyncAt: new Date().toISOString(),
-    icalLastStatus: 'ok',
-    icalLastError: warnings[0] ? warnings[0].slice(0, 500) : '',
-    icalLastEventCount: events.length,
-    icalLastHttpStatus: httpStatus,
+    icalLastStatus: failed.length ? 'error' : 'ok',
+    icalLastError: failed[0]?.lastError || warnings?.lastError || '',
+    icalLastEventCount: totalEvents,
+    icalLastHttpStatus: lastHttpStatus,
     icalLastDurationMs: Date.now() - started,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
-  log('ok', {
+  log('done', {
     runId,
     uid,
-    httpStatus,
-    events: events.length,
+    feeds: feedStatuses.length,
+    failed: failed.length,
+    events: totalEvents,
     added,
     updated,
     removed,
     skipped,
-    warnings: warnings.slice(0, 3),
     durationMs: Date.now() - started,
   });
 }
@@ -371,9 +511,10 @@ async function main() {
   }
   for (const configDoc of configDocs) {
     const config = configDoc.data();
-    if (!config.icalAutoUrl) {
-      warn('enabled without URL', { runId, uid: configDoc.id });
-      continue;
+    const hasFeeds = (Array.isArray(config.icalAutoUrls) && config.icalAutoUrls.length > 0)
+      || Boolean(config.icalAutoUrl);
+    if (!hasFeeds) {
+      log('enabled without URL; cleaning up', { runId, uid: configDoc.id });
     }
     try {
       await syncUser(db, configDoc, runId);

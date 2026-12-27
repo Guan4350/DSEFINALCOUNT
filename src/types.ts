@@ -23,6 +23,16 @@ export interface ThemePreference {
   categoryColors: CategoryColors;
 }
 
+export interface CalendarFeedStatus {
+  url: string;
+  feedId: string;
+  lastSyncAt?: string;
+  lastStatus: 'ok' | 'error';
+  lastError?: string;
+  eventCount: number;
+  httpStatus: number;
+}
+
 export interface CalendarSyncConfig {
   googleConnected: boolean;
   googleCalendarId: string;
@@ -30,8 +40,11 @@ export interface CalendarSyncConfig {
   lastError?: string;
   icalUrls: string[];
   icalProxyUrl?: string;
-  /** Server-side iCloud/iCal auto-sync (GitHub Actions hourly cron). */
+  /** Legacy single URL; kept for older configs. Prefer icalAutoUrls. */
   icalAutoUrl?: string;
+  /** All active Apple/iCloud read-only subscriptions. */
+  icalAutoUrls: string[];
+  icalFeedStatuses?: CalendarFeedStatus[];
   icalAutoEnabled?: boolean;
   icalLastSyncAt?: string;
   icalLastStatus?: 'pending' | 'ok' | 'error';

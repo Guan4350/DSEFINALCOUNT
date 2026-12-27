@@ -29,6 +29,7 @@ export async function loadCalendarSyncConfig(uid: string): Promise<CalendarSyncC
     googleConnected: false,
     googleCalendarId: 'primary',
     icalUrls: [],
+    icalAutoUrls: [],
   };
 }
 
@@ -39,6 +40,8 @@ export async function saveCalendarConfig(uid: string, patch: Partial<CalendarSyn
     ...patch,
     googleCalendarId: 'primary',
     icalUrls: patch.icalUrls ?? current.icalUrls,
+    icalAutoUrls: patch.icalAutoUrls ?? current.icalAutoUrls ?? [],
+    icalAutoUrl: patch.icalAutoUrl ?? current.icalAutoUrl,
   };
   await saveCalendarSyncConfig(uid, next);
   return next;
