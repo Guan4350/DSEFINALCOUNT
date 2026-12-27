@@ -6,9 +6,9 @@
 | --- | --- | --- |
 | Static front-end | untrusted | Own profile, tasks, events, reflections, settings, check-ins, leaderboard doc |
 | Firestore rules | enforcement | Ownership, field shape, one check-in per date, task-reference proof, admin-only system data |
-| Firebase Auth | identity | Google OAuth only |
-| Service account | not used | Mode B never needs one; never add it to the front-end |
-| Cloudflare Worker | not used | Deferred Mode C |
+| Firebase Auth | identity | Google OAuth + Email/Password |
+| Service account | Worker only | Firestore Admin REST; never add it to the front-end |
+| Cloudflare Worker | trusted server | Firebase ID token verification, R2 binding, library signed URLs, weather cache |
 
 ## 2. Rules summary
 
@@ -31,6 +31,7 @@ Source of truth: [../firestore.rules](../firestore.rules).
 | `userCalendarEvents/{uid}__{eventId}` | own | own, validated `eventShape()` with `uid == auth.uid` |
 | `calendarSyncConfig/{uid}` | own | own, connection metadata + iCal URL/auto-sync status; access token never stored |
 | `userPreferences/{uid}` | own | own, theme fields + five category colours only |
+| `users/{uid}/library/{recordId}` | own | **deny** (Worker only; R2 object is deleted with metadata) |
 | `systemExams/{year}` | public read | admin only, validated UTC+8 shape |
 | `admins/{uid}` | own only | **deny** (manual console setup) |
 | legacy Worker paths | deny | deny |
@@ -103,7 +104,7 @@ The check-in document ID is the date. `create` is allowed, `update` and `delete`
 
 ## 5. Secrets
 
-Mode B needs no service account, no private key, no OAuth client secret and no Firebase Storage. Weekly-winner images use a bounded Firestore data URL plus a private pending submission.
+The core dashboard needs no service account, but the optional Cloudflare Worker does (for Firestore Admin REST and R2 library writes). File bytes never use Firebase Storage. Weekly-winner images use a bounded Firestore data URL plus a private pending submission; mistake / notes files live in private R2 and are only reachable through Worker-signed URLs.
 
 Never commit:
 
@@ -111,7 +112,7 @@ Never commit:
 - service-account JSON
 - Apple app-specific passwords
 - Google OAuth client secrets
-- Worker secrets
+- Worker secrets (`FIREBASE_SERVICE_ACCOUNT`, `LIBRARY_URL_SECRET`, `STATE_SECRET`, `CALDAV_ENC_KEY`, …)
 
 The Firebase web API key is a public identifier; Firestore rules are the authorization boundary.
 
@@ -123,13 +124,14 @@ Free daily limits (confirm in Firebase Console; they can change):
 - 20k document writes
 - 1 GiB stored
 
-The dashboard and the GitHub Actions iCal sync run on Spark; the optional Firebase Functions scheduler requires Blaze. No Firebase Storage or realtime listeners are configured.
+The dashboard and the GitHub Actions iCal sync run on Spark; the optional Firebase Functions scheduler requires Blaze. No Firebase Storage is used. The only realtime listener is the private library metadata collection (`users/{uid}/library`), opened while that page is mounted.
 
 Rough behaviour:
 
 - Sign-in hydrate: profile, up to 400 tasks, 400 events, 400 check-ins, 120 reflections, 500 timer sessions, stats, settings. This is the largest cost.
 - Normal day: a few task writes, one check-in transaction (2 writes), one leaderboard sync (1 write), and one timer-session write per completed timer.
 - Leaderboard poll: at most 100 public documents per 60 seconds, only while the page is visible; paused when hidden and stopped on unmount.
+- Library page: one `onSnapshot` on the user's own metadata plus a 60-second R2 usage poll while the page is visible. R2 usage calls authenticate with a Firebase ID token.
 - No periodic polling when the app is idle.
 
 The **今日用量估算** panel is a front-end estimate, not an official bill. If the quota is reached, Spark stops for the day; it does not auto-charge.
@@ -140,8 +142,9 @@ The **今日用量估算** panel is a front-end estimate, not an official bill. 
 - Close the leaderboard page when not needed; its 60-second poll stops as soon as the tab is hidden.
 - Do not add task/event/leaderboard realtime listeners.
 - Use Mode A for users who do not need sync.
-- Export a JSON backup before clearing storage; mistake images are local only, while an approved weekly-winner image exists as a compressed Firestore data URL.
-- Review Firebase Console usage weekly.
+- Export a JSON backup before clearing storage. New mistake / notes files live privately in R2; legacy local gallery images remain only in the backup JSON, while an approved weekly-winner image exists as a compressed Firestore data URL.
+- Review Firebase Console and Cloudflare usage weekly. The library stops new uploads at 9 GiB (90% of the 10 GiB R2 free tier) and preserves preview/download/delete; add a Cloudflare Billing budget alert as a second reminder.
+- Do not make the R2 library bucket public (`r2.dev` or a public custom domain).
 
 ## 8. Incident response
 

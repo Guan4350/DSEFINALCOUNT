@@ -1,6 +1,6 @@
 # Deployment guide — Mode B (Firebase Spark)
 
-Mode B adds Google login, Firestore cross-device sync and an opt-in streak leaderboard. It does **not** include CalDAV, Google Calendar OAuth or a Cloudflare Worker. Those are deferred Mode C.
+Mode B adds Firebase login, Firestore cross-device sync and an opt-in streak leaderboard. The optional Cloudflare Worker powers the weather cache and the private R2 mistake / notes library; CalDAV and Google Calendar Worker sync remain deferred Mode C features.
 
 Mode A is the fallback: leave all six Firebase variables empty.
 
@@ -12,7 +12,7 @@ Mode A is the fallback: leave all six Firebase variables empty.
 - pnpm (`corepack enable` once) or npm
 - A GitHub account
 - A Firebase project on **Spark** for the app + GitHub Actions iCal sync
-- A service account JSON for the GitHub Action; Blaze is **only** needed if you choose the optional Firebase Functions path
+- A service account JSON for the GitHub Actions iCal runner and the optional Cloudflare Worker (weather + R2 library); Blaze is **only** needed if you choose the optional Firebase Functions path
 - Firebase Storage is still **not** used.
 
 ---
@@ -206,6 +206,43 @@ Do not run the Worker cron, GitHub Actions schedule and Cloud Function scheduler
 together. Full data model, district mapping and failure behaviour:
 [WEATHER.md](WEATHER.md).
 
+## 5c. Enable the private R2 mistake / notes library
+
+The library needs the same Worker plus an R2 bucket and one extra secret. Files
+are stored under `users/{uid}/library/`; metadata is in Firestore under
+`users/{uid}/library/{recordId}`.
+
+1. Create the bucket:
+   ```bash
+   cd worker
+   npx wrangler r2 bucket create dsefinalcount-library
+   ```
+   Change `bucket_name` in `worker/wrangler.toml` if you use another name.
+2. Publish `firestore.rules` (owner read only; Worker writes).
+3. Set the signing secret and deploy:
+   ```bash
+   npx wrangler secret put LIBRARY_URL_SECRET
+   npx wrangler deploy
+   ```
+   `LIBRARY_URL_SECRET` is optional when `STATE_SECRET` is already set, but a
+   dedicated secret is recommended. Preview/upload URLs expire after 1 hour.
+4. Add `VITE_LIBRARY_WORKER_URL` as a GitHub Actions **Variable** (the public
+   Worker origin, no trailing slash), rebuild and deploy the front-end.
+5. Add the front-end origin to `APP_ORIGIN` in `worker/wrangler.toml`, so the
+   browser CORS preflight for `PUT`/`DELETE` succeeds.
+6. Keep the bucket private: do not enable `r2.dev` or a public custom domain.
+   Add a Cloudflare **Billing → Budgets & alerts** budget alert as a second
+   reminder.
+7. In the app, open **錯題／筆記庫** and confirm: usage shows, an image uploads
+   with a smaller WebP size, a PDF previews in the page, search/filter/sort
+   work, a preview/download URL expires after one hour, and delete removes both
+   the R2 object and the Firestore record.
+
+The Worker refuses **new uploads** at 9 GiB (90% of the 10 GiB free tier) after
+checking in the browser, at presign and again at `PUT`. Old files remain
+previewable/downloadable/deletable. Full details and error codes:
+[LIBRARY.md](LIBRARY.md).
+
 ### Indexes
 
 Current queries use automatic single-field indexes:
@@ -262,6 +299,7 @@ The app labels non-2025 years as estimates. Estimate logic shifts the 2025 month
 | `VITE_FIREBASE_STORAGE_BUCKET` | your bucket |
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | from Firebase |
 | `VITE_FIREBASE_APP_ID` | from Firebase |
+| `VITE_LIBRARY_WORKER_URL` | public Worker origin, e.g. `https://king.you.workers.dev` (no trailing slash) |
 | `VITE_BASE_PATH` | `/<repo>/` for a project site, `/` for a user site |
 
 4. Run **Actions → Deploy to GitHub Pages**.

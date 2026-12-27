@@ -427,6 +427,15 @@ service cloud.firestore {
       match /syncLogs/{logId} {
         allow read, write: if false;
       }
+
+      // Private mistake / notes library metadata. Clients may only read their
+      // own list; all creates and deletes go through the Worker so the matching
+      // R2 object is uploaded/deleted in the same operation. A direct client
+      // delete would orphan the R2 file, so writes stay denied.
+      match /library/{recordId} {
+        allow read: if isSelf(uid);
+        allow write: if false;
+      }
     }
 
     // Public streak board. Only the owner writes; hidden docs are readable by

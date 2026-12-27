@@ -13,6 +13,7 @@ import {
 import { buildGoogleAuthUrl, exchangeGoogleCode } from './google';
 import { verifyState } from './crypto';
 import { refreshWeather } from './weather';
+import { libraryRoutes } from './library';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -29,13 +30,16 @@ app.use('*', async (c, next) => {
   if (origin && allowed.includes(origin)) {
     c.header('Access-Control-Allow-Origin', origin);
     c.header('Vary', 'Origin');
-    c.header('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    c.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    c.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
+    c.header('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Content-Disposition, Accept-Ranges');
+    c.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
     c.header('Access-Control-Max-Age', '86400');
   }
   if (c.req.method === 'OPTIONS') return c.body(null, 204);
   await next();
 });
+
+app.route('/api/library', libraryRoutes);
 
 app.get('/health', (c) => c.json({ ok: true, service: 'dse-calendar-bridge', time: new Date().toISOString() }));
 

@@ -31,7 +31,7 @@ The visual system now offers **Octavarium** (sky / grass / silver, default) and 
 - **Tasks** — subject label, due date, completion, notes, and idempotent next-day rollover.
 - **Days-Matter style custom countdowns** — any user event appears on the dashboard, countdown cards and calendar.
 - **ICS** — RFC5545 import/export; VEVENT, VTODO, RRULE, VALARM; official DSE events are included in export.
-- **Mistake-photo archive** — multiple compressed WebP images per day, bound to a date and subject, kept in **localStorage only**.
+- **Mistake / notes library (private R2)** — batch upload images and PDFs, with frontend WebP compression that keeps handwriting legible and original PDFs untouched. Metadata lives in Firestore (`users/{uid}/library`); bytes live in Cloudflare R2 under `users/{uid}/library/`, protected by Firebase-authenticated Worker calls and short-lived signed URLs. Search by subject/type/text, sort by date, preview and download in-page, and see live R2 bucket usage. The Worker stops new uploads at 9 GiB (90% of the 10 GB free tier) while keeping preview/download/delete available. Old local-only gallery images remain in the backup data but the gallery page is replaced by this module.
 - **Gold streak heatmap** — 365 days, personal only, no public study-detail ranking.
 - **Analytics** — per-subject completion, 8-week trend, task-based exam readiness.
 - **Daily reflection** — debounced autosave, synced in Mode B.
@@ -78,9 +78,9 @@ VITE_FIREBASE_APP_ID=
 
 Firestore location must be **asia-east2 (Hong Kong)**. Choose it when creating the database; a Firestore location cannot be changed later without recreating the database.
 
-Never put a service-account JSON, Apple app password, OAuth client secret or any other secret in a `VITE_*` variable. Mode B does not need any of them.
+Never put a service-account JSON, Apple app password, OAuth client secret or any other secret in a `VITE_*` variable. The front-end never needs them; Worker secrets (including `FIREBASE_SERVICE_ACCOUNT` and `LIBRARY_URL_SECRET`) belong in `wrangler secret put`.
 
-After updating from an earlier build, republish [firestore.rules](firestore.rules): settings now includes `clockOffsetMs` / `selectedSubjectIds`, `leaderboard` includes weekly fields, and new `timerState` / `timerSessions` / `leaderboardWinner` / `winnerCardSubmissions` / `userCalendarEvents` / `calendarSyncConfig` / `userPreferences` rules are required. No Firebase Storage is needed.
+After updating from an earlier build, republish [firestore.rules](firestore.rules): settings now includes `clockOffsetMs` / `selectedSubjectIds`, `leaderboard` includes weekly fields, and new `timerState` / `timerSessions` / `leaderboardWinner` / `winnerCardSubmissions` / `userCalendarEvents` / `calendarSyncConfig` / `userPreferences` / `library` rules are required. No Firebase Storage is needed.
 
 ### Google Calendar OAuth
 
@@ -120,6 +120,29 @@ npx wrangler deploy
 Or add `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` repository secrets and run **Actions → Deploy weather Worker**. Once the Worker is verified, remove the schedule from `weather-sync.yml` (keep manual dispatch) to avoid double refreshes.
 
 The browser never calls HKO. If the backend fails, the old document is kept and the card shows `天氣資料更新中`. Full details: [docs/WEATHER.md](docs/WEATHER.md).
+
+### Private R2 mistake / notes library deployment
+
+The library uses Firebase Auth for identity, Firestore for metadata, and Cloudflare R2 for file bytes. No Firebase Storage is involved.
+
+1. Create the R2 bucket and update `worker/wrangler.toml` if you use another name:
+   ```bash
+   cd worker
+   npx wrangler r2 bucket create dsefinalcount-library
+   ```
+2. Publish the updated `firestore.rules` — `users/{uid}/library/{recordId}` is read-only to its owner; all writes are Worker/Admin-SDK only.
+3. Set Worker secrets and deploy:
+   ```bash
+   npx wrangler secret put LIBRARY_URL_SECRET
+   npx wrangler secret put FIREBASE_SERVICE_ACCOUNT
+   npx wrangler deploy
+   ```
+   `LIBRARY_URL_SECRET` signs the 1-hour preview/upload URLs. If it is omitted, the Worker falls back to `STATE_SECRET`.
+4. Add the public Worker origin as the GitHub Pages variable `VITE_LIBRARY_WORKER_URL` (no trailing slash), rebuild the frontend, and add that origin to `APP_ORIGIN` in `wrangler.toml`.
+5. Do **not** enable R2 public `r2.dev` access or a public custom domain for this bucket. All reads go through Worker-signed URLs.
+6. In Cloudflare **Billing → Budgets & alerts**, add a budget alert as a second reminder. The application enforces its own 9 GiB upload stop threshold and does not rely on Cloudflare billing interception.
+
+Usage details, API, error codes and the two-layer quota check are documented in [docs/LIBRARY.md](docs/LIBRARY.md).
 
 ### Authentication
 
@@ -198,6 +221,11 @@ users/{uid}/timerState/current
   referenceSeconds, startedAt(server), runningSince(server|null),
   accumulatedMs, status, updatedAt(server)   (active timer recovery)
 
+users/{uid}/library/{recordId}
+  userId, subjectId, subjectName, uploadDate, title, tags[], notes,
+  r2Key, fileType(image|pdf), fileName, contentType, sizeBytes,
+  width?, height?, createdAt, updatedAt   (owner read only; Worker writes)
+
 leaderboard/{uid}
   uid, displayName, currentStreak, totalDays, weeklySeconds, weekKey,
   visible, writes, windowStart, updatedAt
@@ -262,7 +290,8 @@ src/lib/
   timer.ts             Official paper durations + timer formatting
   bell.ts              Web Audio end-of-countdown bell
   ics.ts               RFC5545 import/export
-  images.ts            WebP compression + localStorage quota
+  images.ts            Legacy local WebP gallery helpers (no daily limit)
+  library.ts           R2 library client, image compression, signed-URL API
   storage.ts           Schema normalization, backup/restore
   theme.ts             light/dark preference, no layout changes
   usage.ts             Rough front-end quota estimate
@@ -273,7 +302,7 @@ functions/             Optional Blaze Functions iCal/weather sync + weather core
 scripts/ical-sync/     Spark-compatible GitHub Actions iCal runner
 scripts/weather-sync/  Manual GitHub Actions HKO weather fallback
 docs/                  Deployment, security, architecture
-worker/                Cloudflare Worker: HKO 5-minute cron + CalDAV bridge
+worker/                Cloudflare Worker: HKO cron, CalDAV bridge + private R2 library
 ```
 
 ## Verification performed
@@ -290,17 +319,19 @@ Build/typecheck verified on this branch; earlier browser smoke tests covered:
 - Theme switching and dark-mode toggle.
 - System DSE event preview, hide-to-local.
 - Task and event creation.
-- Image compression/upload to localStorage.
+- Image compression before R2 upload; legacy local archive retained in backups.
 - ICS import/export including RRULE, VTODO and VALARM.
 - Responsive desktop/mobile layout.
+
+Worker library routes were smoke-tested locally with Wrangler and a temporary R2 binding: CORS preflight for `PUT`, unauthenticated `401`, signed read-token ownership (`403` for another uid's key), full file streaming, `HEAD` metadata, and HTTP Range `206` all behaved as expected. The live R2 quota threshold and Firestore metadata write still require your Cloudflare/Firebase credentials.
 
 Real Google login, Firestore writes and leaderboard updates require your Firebase project and cannot be fully exercised without your credentials.
 
 ## Important limitations
 
-- **Google Calendar is manual two-way sync, not a webhook/background daemon.** Press **立即同步** (60-second cooldown); the OAuth access token lasts about 55 minutes and must be reauthorized. CalDAV and Cloudflare Worker remain deferred.
+- **Google Calendar is manual two-way sync, not a webhook/background daemon.** Press **立即同步** (60-second cooldown); the OAuth access token lasts about 55 minutes and must be reauthorized. CalDAV remains deferred; the Cloudflare Worker is used for the weather cache and the private R2 library.
 - **iCal import is one-way and subject to browser CORS.** A public `.ics` URL must allow browser fetches; the website never writes to Apple Calendar. Import/export snapshots are not continuous subscriptions.
-- **Mistake-photo images never leave localStorage**; localStorage is roughly 5 MB. The optional weekly-winner card image is compressed into a Firestore data URL (≤700k characters) and is not public until an admin approves it.
+- **The mistake / notes library needs Firebase Auth plus the Cloudflare Worker.** Files are private to `users/{uid}/library/` in R2; old localStorage gallery records are not auto-migrated and remain only in the backup JSON. The optional weekly-winner card image is compressed into a Firestore data URL (≤700k characters) and is not public until an admin approves it.
 - **The DSE database is a study aid.** 2025 is the transcribed official base; later years are estimates and must be checked against HKEAA. The app does not claim official status for shifted dates.
 - **Rules cannot compute a streak.** The client computes and writes its own public streak; rules constrain ownership, field shape, one check-in per day and a 20-per-hour public metric write budget, not mathematical correctness.
 - **Admin access** is the `admins/{uid}` marker, or the bootstrap owner email `jackyyouyou0704@gmail.com` in the current rules; never create the marker from the public client.
@@ -309,6 +340,7 @@ Real Google login, Firestore writes and leaderboard updates require your Firebas
 
 - [Deployment: Firebase Spark, GitHub Actions iCal sync, GitHub Pages](docs/DEPLOYMENT.md)
 - [Weather cache: HKO now/forecast, 18 districts, Worker cron, fallback](docs/WEATHER.md)
+- [Mistake / notes library: R2, signed URLs, 9 GiB upload stop](docs/LIBRARY.md)
 - [Architecture: Mode A/B, sync flow, data model](docs/ARCHITECTURE.md)
 - [Security: rules, privacy, anti-abuse, quota](docs/SECURITY.md)
 - [Deferred Mode C: CalDAV / Google Calendar notes](docs/CALDAV.md)

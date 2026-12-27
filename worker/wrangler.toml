@@ -12,6 +12,13 @@ GOOGLE_REDIRECT_URI = ""
 WEBHOOK_BASE_URL = ""
 ALLOWED_CALDAV_HOSTS = ""
 
+# Private mistake / notes library. Create the bucket first:
+#   npx wrangler r2 bucket create dsefinalcount-library
+# Change bucket_name if you already use a different bucket.
+[[r2_buckets]]
+binding = "LIBRARY_BUCKET"
+bucket_name = "dsefinalcount-library"
+
 # Weather: HKO rhrread/flw/fnd/warnsum cache every 5 minutes.
 # CalDAV: iCloud has no webhook; keep the existing 15-minute poll.
 # The scheduled handler dispatches by event.cron.
@@ -22,6 +29,8 @@ crons = ["*/5 * * * *", "*/15 * * * *"]
 #   FIREBASE_SERVICE_ACCOUNT  entire service-account JSON (Firestore Admin)
 #   CALDAV_ENC_KEY            base64-encoded 32-byte AES-GCM key
 #   STATE_SECRET              long random string for OAuth state JWTs
+#   LIBRARY_URL_SECRET        optional dedicated HMAC secret for library URLs
+#                             (falls back to STATE_SECRET when omitted)
 #   GOOGLE_CLIENT_ID          optional, for Google Calendar OAuth
 #   GOOGLE_CLIENT_SECRET      optional, for Google Calendar OAuth
 #   WEBHOOK_BASE_URL          optional, public Worker origin for Google push

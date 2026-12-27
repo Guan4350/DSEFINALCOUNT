@@ -2,7 +2,6 @@ import type { AppData, ImageNote } from '../types';
 import { formatDate, todayISO } from './date';
 import { uid } from './id';
 
-export const MAX_IMAGES_PER_DAY = 8;
 export const MAX_IMAGE_BYTES = 720_000;
 export const MAX_LOCAL_IMAGE_BYTES = 3_800_000;
 
@@ -70,9 +69,7 @@ export async function compressImage(file: File, maxDimension = 1280, quality = 0
   }
 }
 
-export function canAddImage(data: AppData, date: string, bytes: number): string | null {
-  const images = data.images.filter((image) => image.date === date);
-  if (images.length >= MAX_IMAGES_PER_DAY) return `每日最多 ${MAX_IMAGES_PER_DAY} 張圖片。`;
+export function canAddImage(data: AppData, bytes: number): string | null {
   const total = data.images.reduce((sum, image) => sum + (image.bytes || dataUrlBytes(image.dataUrl)), 0);
   if (total + bytes > MAX_LOCAL_IMAGE_BYTES) {
     return '本機圖片儲存接近上限。請先匯出備份，再刪除部分舊相片。';
@@ -87,7 +84,7 @@ export function createImageNote(
   subjectId: string | undefined,
   caption: string,
 ): ImageNote | string {
-  const error = canAddImage(data, date, compressed.bytes);
+  const error = canAddImage(data, compressed.bytes);
   if (error) return error;
   return {
     id: uid('img'),

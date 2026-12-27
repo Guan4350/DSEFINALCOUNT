@@ -4,6 +4,12 @@ export interface Env {
   CALDAV_ENC_KEY: string;
   STATE_SECRET: string;
   APP_ORIGIN: string;
+  /** R2 bucket for the private mistake / notes library. */
+  LIBRARY_BUCKET: R2Bucket;
+  /** Dedicated HMAC secret for short-lived library URLs. Falls back to STATE_SECRET. */
+  LIBRARY_URL_SECRET?: string;
+  /** Optional override for the 9 GiB upload stop threshold (bytes). */
+  R2_UPLOAD_THRESHOLD_BYTES?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_REDIRECT_URI?: string;

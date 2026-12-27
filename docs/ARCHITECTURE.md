@@ -234,15 +234,17 @@ Users store only `hiddenSystemExamIds`; they never mutate the system dataset. Ad
 
 Module-2 surfaces expose their own `--focus-*` / `--winner-*` variables; Train overrides those variable values from global CSS only. No module-2 component code is changed.
 
-## 10. Images
+## 10. Images and the private R2 library
 
-Mistake-photo images are compressed to WebP (max 1280 px, quality 0.72), then stored as data URLs in localStorage. Caps:
+The mistake / notes library is now cloud-backed and independent of the other dashboard modules:
 
-- 8 images/day
-- soft cap around 3.8 MB of image data
-- 4.6 MB total local data guard
+- images are compressed in the browser (WebP/JPEG, up to 2400 px long edge, quality starting at 0.92, target ≤2 MB, hard cap 5 MB);
+- images and original PDFs are uploaded to Cloudflare R2 under `users/{uid}/library/`;
+- metadata is stored in Firestore `users/{uid}/library/{recordId}` and read directly by the owner;
+- the Worker verifies Firebase ID tokens and ownership, mints 1-hour signed URLs, and blocks new uploads at 9 GiB of the 10 GiB R2 free tier;
+- there is no daily file-count limit; preview/download/delete remain available after the upload threshold is reached.
 
-No Firebase Storage is used at all. Mistake photos stay local; the optional weekly-winner-card image uses a compressed Firestore data URL (≤700k characters) with a private pending submission and admin approval.
+Legacy local gallery helpers still exist for backup compatibility (`ImageNote` data URLs in localStorage, soft cap around 3.8 MB, no daily count limit), but the old gallery page has been replaced by the R2 library. No Firebase Storage is used. The optional weekly-winner-card image still uses a compressed Firestore data URL (≤700k characters) with a private pending submission and admin approval.
 
 ## 11. Local data import
 
@@ -257,15 +259,14 @@ No Firebase Storage is used at all. Mistake photos stay local; the optional week
 
 Stable local IDs make this idempotent for tasks/events/reflections/settings. Check-in document IDs make it idempotent for dates.
 
-## 12. Deferred Mode C
+## 12. Cloudflare Worker / deferred Mode C
 
-The `worker/` folder is an earlier prototype for CalDAV / Google Calendar. It is **not** imported by the Mode B client, not referenced in Settings, and not needed for deployment. It should be treated as design reference only until Mode C is explicitly started.
+The `worker/` folder is used by the weather cache and the private R2 library. CalDAV / Google Calendar sync routes remain an optional Mode C prototype and are not required for the dashboard or library. Worker secrets stay server-side; the front-end only knows the public Worker origin.
 
 ## 13. Non-goals
 
 - No public study-detail leaderboard.
 - No Firebase Storage at all; weekly-winner images are compressed Firestore data URLs.
-- No backend beyond the single scheduled iCal function; it requires Blaze.
-- No task/event/leaderboard realtime listeners.
-- No background Google Calendar webhook/cron; sync is manual.
-- No CalDAV/Worker in Mode B.
+- No CalDAV/Google Calendar Worker sync in Mode B; Google Calendar sync stays manual.
+- No task/event/leaderboard realtime listeners. The library metadata collection is the only owner-scoped realtime listener.
+- No Cloudflare r2.dev public access for the library bucket.

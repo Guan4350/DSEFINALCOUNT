@@ -7,7 +7,7 @@ import { FocusView } from './FocusView';
 import { CalendarView } from './CalendarView';
 import { TasksView } from './TasksView';
 import { TimerView } from './TimerView';
-import { GalleryView } from './GalleryView';
+import { MistakeLibraryView } from './MistakeLibraryView';
 import { AnalyticsView } from './AnalyticsView';
 import { LeaderboardView } from './LeaderboardView';
 import { AdminView } from './AdminView';
@@ -28,7 +28,7 @@ const NAV: { section: string; items: { view: View; label: string; icon: IconName
   {
     section: 'Reflect',
     items: [
-      { view: 'gallery', label: '錯題相簿', icon: 'image' },
+      { view: 'gallery', label: '錯題／筆記庫', icon: 'image' },
       { view: 'analytics', label: '學習分析', icon: 'chart' },
       { view: 'leaderboard', label: '排行榜', icon: 'trophy' },
     ],
@@ -45,7 +45,7 @@ const TITLES: Record<View, string> = {
   calendar: '日曆',
   tasks: '任務',
   timer: '計時',
-  gallery: '錯題相簿',
+  gallery: '錯題／筆記庫',
   analytics: '學習分析',
   leaderboard: '排行榜',
   admin: '管理後台',
@@ -242,7 +242,7 @@ export function Shell() {
           {view === 'calendar' ? <CalendarView /> : null}
           {view === 'tasks' ? <TasksView /> : null}
           {view === 'timer' ? <TimerView /> : null}
-          {view === 'gallery' ? <GalleryView /> : null}
+          {view === 'gallery' ? <MistakeLibraryView /> : null}
           {view === 'analytics' ? <AnalyticsView /> : null}
           {view === 'leaderboard' ? <LeaderboardView /> : null}
           {view === 'admin' ? <AdminView /> : null}
