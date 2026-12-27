@@ -242,9 +242,11 @@ The mistake / notes library is now cloud-backed and independent of the other das
 - images and original PDFs are uploaded to Cloudflare R2 under `users/{uid}/library/`;
 - metadata is stored in Firestore `users/{uid}/library/{recordId}` and read directly by the owner;
 - the Worker verifies Firebase ID tokens and ownership, mints 1-hour signed URLs, and blocks new uploads at 9 GiB of the 10 GiB R2 free tier;
-- there is no daily file-count limit; preview/download/delete remain available after the upload threshold is reached.
+- there is no daily file-count limit; preview/download/delete remain available after the upload threshold is reached;
+- PDFs get a cached first-page cover in R2 (`recordId.thumb`, target 220 KB, hard cap 512 KB) generated once by PDF.js (dynamic import) and recorded in the same Firestore metadata; manual cover replacement is supported and failed parsing falls back to the PDF badge;
+- custom subjects are stored in `users/{uid}/meta/subjects` and merged with built-in subjects, so all devices render the same subject list.
 
-Legacy local gallery helpers still exist for backup compatibility (`ImageNote` data URLs in localStorage, soft cap around 3.8 MB, no daily count limit), but the old gallery page has been replaced by the R2 library. No Firebase Storage is used. The optional weekly-winner-card image still uses a compressed Firestore data URL (≤700k characters) with a private pending submission and admin approval.
+PDF.js and its worker are bundled locally, not loaded from a CDN. Legacy local gallery helpers still exist for backup compatibility (`ImageNote` data URLs in localStorage, soft cap around 3.8 MB, no daily count limit), but the old gallery page has been replaced by the R2 library. No Firebase Storage is used. The optional weekly-winner-card image still uses a compressed Firestore data URL (≤700k characters) with a private pending submission and admin approval.
 
 ## 11. Local data import
 

@@ -25,6 +25,7 @@
     "@fullcalendar/timegrid": "6.1.19",
     "firebase": "12.19.0",
     "ical.js": "2.2.1",
+    "pdfjs-dist": "4.10.38",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "rrule": "2.8.1"

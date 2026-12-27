@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { SignJWT, jwtVerify } from 'jose';
 import type { Env, FirebaseUser, FirestoreDocument } from './types';
 import { verifyFirebaseRequest } from './auth';
-import { Firestore, fromFields, getString } from './firestore';
+import { Firestore, fromFields, getNumber, getString } from './firestore';
 
 /**
  * Mistake / notes library storage.
@@ -24,6 +24,7 @@ export const R2_WARN_BYTES = Math.floor(R2_FREE_LIMIT_BYTES * 0.8);
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_PDF_BYTES = 30 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES = 512 * 1024;
 const MAX_LIST_PAGES = 40;
 const SIGNED_URL_TTL_SECONDS = 60 * 60;
 const SIGNED_URL_TTL = '1h';
@@ -32,7 +33,8 @@ const TOKEN_AUDIENCE = 'dse-library';
 
 type LibraryStatusCode = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 416 | 429 | 500 | 502 | 503;
 type LibraryFileType = 'image' | 'pdf';
-type TokenPurpose = 'upload' | 'read';
+type TokenPurpose = 'upload' | 'thumbnail' | 'read';
+type ThumbnailSource = 'pdf-first-page' | 'manual';
 
 export type LibraryErrorCode =
   | 'UNAUTHENTICATED'
@@ -107,6 +109,21 @@ interface ReadTokenPayload {
   fileName: string;
   contentType: string;
   disposition: 'inline' | 'attachment';
+}
+
+interface NormalizedThumbnailMeta {
+  contentType: string;
+  sizeBytes: number;
+  source: ThumbnailSource;
+}
+
+interface ThumbnailTokenPayload {
+  purpose: 'thumbnail';
+  uid: string;
+  key: string;
+  recordId: string;
+  contentType: string;
+  source: ThumbnailSource;
 }
 
 const libraryRoutes = new Hono<{ Bindings: Env }>();
@@ -286,6 +303,25 @@ function normalizeUploadMeta(raw: Record<string, unknown>): NormalizedUploadMeta
   };
 }
 
+function normalizeThumbnailMeta(raw: Record<string, unknown>): NormalizedThumbnailMeta {
+  const contentType = text(raw.contentType, 80).toLowerCase();
+  if (!['image/webp', 'image/jpeg', 'image/png'].includes(contentType)) {
+    fail('UNSUPPORTED_FILE', '封面只支援 JPG / PNG / WebP 圖片。', 415);
+  }
+  const sizeBytes = Number(raw.sizeBytes);
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    fail('INVALID_REQUEST', '缺少有效的封面大小。');
+  }
+  if (sizeBytes > MAX_THUMBNAIL_BYTES) {
+    fail('FILE_TOO_LARGE', '封面圖太大：上限 512 KB。', 413);
+  }
+  return {
+    contentType,
+    sizeBytes: Math.round(sizeBytes),
+    source: text(raw.source, 20) === 'manual' ? 'manual' : 'pdf-first-page',
+  };
+}
+
 async function readBody<T>(c: { req: { json: () => Promise<unknown>; header: (name: string) => string | undefined } }): Promise<T> {
   const length = Number(c.req.header('content-length') || 0);
   if (length > 64_000) fail('INVALID_REQUEST', '請求內容過大。', 413);
@@ -349,6 +385,22 @@ function ownsLibraryKey(uid: string, key: string): boolean {
 
 function recordPath(uid: string, recordId: string): string {
   return `users/${uid}/library/${recordId}`;
+}
+
+function thumbnailKeyFor(uid: string, recordId: string): string {
+  return `users/${uid}/library/${recordId}.thumb`;
+}
+
+function thumbnailKeyForRecord(uid: string, recordId: string, data: Record<string, unknown>): string {
+  const existing = getString(data, 'thumbnailKey');
+  if (
+    existing &&
+    ownsLibraryKey(uid, existing) &&
+    existing.startsWith(`users/${uid}/library/${recordId}.`)
+  ) {
+    return existing;
+  }
+  return thumbnailKeyFor(uid, recordId);
 }
 
 function validRecordId(recordId: string): boolean {
@@ -585,6 +637,211 @@ libraryRoutes.put('/upload', async (c) => {
   });
 });
 
+libraryRoutes.post('/records/:recordId/thumbnail/presign', async (c) => {
+  const user = await requireUser(c);
+  const recordId = c.req.param('recordId');
+  if (!validRecordId(recordId)) fail('INVALID_REQUEST', 'recordId 格式不正確。');
+
+  const raw = asRecord(await readBody<unknown>(c));
+  const meta = normalizeThumbnailMeta(asRecord(raw.meta));
+  const fs = new Firestore(c.env);
+  const path = recordPath(user.uid, recordId);
+
+  let document: FirestoreDocument | null;
+  try {
+    document = await fs.get(path);
+  } catch {
+    fail('METADATA_ERROR', '無法讀取 Firestore 中繼資料，請稍後再試。', 500);
+  }
+  if (!document) fail('NOT_FOUND', '找不到這筆錯題紀錄。', 404);
+  const data = fromFields(document.fields || {});
+  if (getString(data, 'userId') !== user.uid) {
+    fail('PERMISSION_DENIED', '權限不足：你只能設定自己的封面。', 403);
+  }
+  if (getString(data, 'fileType') !== 'pdf') {
+    fail('INVALID_REQUEST', '只有 PDF 紀錄可以設定封面圖。');
+  }
+
+  const existingThumbKey = getString(data, 'thumbnailKey');
+  const key = thumbnailKeyForRecord(user.uid, recordId, data);
+  const oldThumbBytes =
+    existingThumbKey && existingThumbKey === key ? getNumber(data, 'thumbnailSizeBytes', 0) : 0;
+  const usage = await readBucketUsage(c.env);
+  if (!usage.complete) {
+    fail('USAGE_UNAVAILABLE', '未能完整讀取 R2 用量，為避免超出免費額度，已暫停封面寫入。', 503);
+  }
+  if (usage.usedBytes >= usage.thresholdBytes) {
+    fail(
+      'STORAGE_FULL',
+      `儲存空間已達上限：R2 用量已達 ${thresholdLabel(usage.thresholdBytes)} 上傳閾值，封面圖已停止更新；舊檔仍可預覽、下載與刪除。`,
+      409,
+    );
+  }
+  if (usage.usedBytes - oldThumbBytes + meta.sizeBytes > usage.thresholdBytes) {
+    fail(
+      'STORAGE_FULL',
+      `儲存空間不足：本次封面更新會超過 ${thresholdLabel(usage.thresholdBytes)} 安全閾值，已拒絕。`,
+      409,
+    );
+  }
+
+  const expiresAt = new Date(Date.now() + SIGNED_URL_TTL_SECONDS * 1000).toISOString();
+  const token = await signToken(c.env, {
+    purpose: 'thumbnail',
+    uid: user.uid,
+    key,
+    recordId,
+    contentType: meta.contentType,
+    source: meta.source,
+  });
+  const url = `${new URL(c.req.url).origin}/api/library/thumbnail/upload?token=${encodeURIComponent(token)}`;
+  return c.json({
+    ok: true,
+    upload: { url, key, recordId, method: 'PUT', expiresAt, maxBytes: MAX_THUMBNAIL_BYTES },
+    usage,
+  });
+});
+
+libraryRoutes.put('/thumbnail/upload', async (c) => {
+  const token = c.req.query('token') || '';
+  const payload = await verifyToken<ThumbnailTokenPayload>(c.env, token, 'thumbnail');
+  const ownPrefix = `users/${payload.uid}/library/${payload.recordId}.`;
+  if (
+    !validRecordId(payload.recordId) ||
+    !ownsLibraryKey(payload.uid, payload.key) ||
+    !payload.key.startsWith(ownPrefix)
+  ) {
+    fail('PERMISSION_DENIED', '權限不足：封面路徑不屬於此使用者。', 403);
+  }
+
+  const maxBytes = MAX_THUMBNAIL_BYTES;
+  const declaredLength = Number(c.req.header('content-length') || 0);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    fail('FILE_TOO_LARGE', '封面圖太大：上限 512 KB。', 413);
+  }
+
+  const fs = new Firestore(c.env);
+  const path = recordPath(payload.uid, payload.recordId);
+  let document: FirestoreDocument | null;
+  try {
+    document = await fs.get(path);
+  } catch {
+    fail('METADATA_ERROR', '無法讀取 Firestore 中繼資料，請稍後再試。', 500);
+  }
+  if (!document) fail('NOT_FOUND', '找不到這筆錯題紀錄。', 404);
+  const data = fromFields(document.fields || {});
+  if (getString(data, 'userId') !== payload.uid) {
+    fail('PERMISSION_DENIED', '權限不足：你只能設定自己的封面。', 403);
+  }
+  if (getString(data, 'fileType') !== 'pdf') {
+    fail('INVALID_REQUEST', '只有 PDF 紀錄可以設定封面圖。');
+  }
+
+  const existingThumbKey = getString(data, 'thumbnailKey');
+  const expectedKey = thumbnailKeyForRecord(payload.uid, payload.recordId, data);
+  if (payload.key !== expectedKey) {
+    fail('INVALID_REQUEST', '封面設定已變更，請重新選擇封面圖。', 409);
+  }
+  const oldThumbBytes =
+    existingThumbKey && existingThumbKey === expectedKey
+      ? getNumber(data, 'thumbnailSizeBytes', 0)
+      : 0;
+
+  const usage = await readBucketUsage(c.env);
+  if (!usage.complete) {
+    fail('USAGE_UNAVAILABLE', '未能完整讀取 R2 用量，為避免超出免費額度，已暫停封面寫入。', 503);
+  }
+  if (usage.usedBytes >= usage.thresholdBytes) {
+    fail(
+      'STORAGE_FULL',
+      `儲存空間已達上限：R2 用量已達 ${thresholdLabel(usage.thresholdBytes)} 上傳閾值，封面圖已停止更新；舊檔仍可預覽、下載與刪除。`,
+      409,
+    );
+  }
+  if (declaredLength > 0 && usage.usedBytes - oldThumbBytes + declaredLength > usage.thresholdBytes) {
+    fail(
+      'STORAGE_FULL',
+      `儲存空間不足：本次封面更新會超過 ${thresholdLabel(usage.thresholdBytes)} 安全閾值，已拒絕。`,
+      409,
+    );
+  }
+
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await c.req.arrayBuffer();
+  } catch {
+    fail('INVALID_REQUEST', '無法讀取封面內容。');
+  }
+  if (buffer.byteLength === 0) fail('INVALID_REQUEST', '封面檔案是空的。');
+  if (buffer.byteLength > maxBytes) {
+    fail('FILE_TOO_LARGE', '封面圖太大：上限 512 KB。', 413);
+  }
+  if (!matchesMagic('image', new Uint8Array(buffer))) {
+    fail('UNSUPPORTED_FILE', '封面內容不是 JPG / PNG / WebP 圖片。', 415);
+  }
+  if (usage.usedBytes - oldThumbBytes + buffer.byteLength > usage.thresholdBytes) {
+    fail(
+      'STORAGE_FULL',
+      `儲存空間不足：本次封面更新會超過 ${thresholdLabel(usage.thresholdBytes)} 安全閾值，已拒絕。`,
+      409,
+    );
+  }
+
+  try {
+    await bucket(c.env).put(payload.key, buffer, {
+      httpMetadata: {
+        contentType: payload.contentType,
+        cacheControl: 'private, no-store, max-age=0',
+      },
+      customMetadata: {
+        uid: payload.uid,
+        recordId: payload.recordId,
+        kind: 'thumbnail',
+        source: payload.source,
+      },
+    });
+  } catch {
+    fail('R2_ERROR', 'R2 請求失敗：寫入封面失敗，請稍後再試。', 502);
+  }
+
+  const now = new Date();
+  try {
+    await fs.patch(
+      path,
+      {
+        thumbnailKey: payload.key,
+        thumbnailContentType: payload.contentType,
+        thumbnailSizeBytes: buffer.byteLength,
+        thumbnailUpdatedAt: now,
+        thumbnailSource: payload.source,
+      },
+      { exists: true },
+    );
+  } catch {
+    let shouldCleanup = !existingThumbKey;
+    if (!shouldCleanup) {
+      const stillExists = await fs.get(path).catch(() => null);
+      shouldCleanup = !stillExists;
+    }
+    if (shouldCleanup) {
+      await bucket(c.env).delete(payload.key).catch(() => undefined);
+    }
+    fail('METADATA_ERROR', '封面已寫入 R2，但 Firestore 中繼資料更新失敗，請重試。', 500);
+  }
+
+  return c.json({
+    ok: true,
+    thumbnail: {
+      recordId: payload.recordId,
+      thumbnailKey: payload.key,
+      thumbnailContentType: payload.contentType,
+      thumbnailSizeBytes: buffer.byteLength,
+      thumbnailUpdatedAt: now.toISOString(),
+      thumbnailSource: payload.source,
+    },
+  });
+});
+
 libraryRoutes.post('/sign-read', async (c) => {
   const user = await requireUser(c);
   const body = asRecord(await readBody<unknown>(c));
@@ -709,9 +966,17 @@ libraryRoutes.delete('/records/:recordId', async (c) => {
   if (!ownsLibraryKey(user.uid, key) || !key.startsWith(`users/${user.uid}/library/${recordId}.`)) {
     fail('PERMISSION_DENIED', '權限不足：檔案路徑不屬於此使用者。', 403);
   }
+  const thumbnailKey = getString(data, 'thumbnailKey');
+  if (
+    thumbnailKey &&
+    (!ownsLibraryKey(user.uid, thumbnailKey) ||
+      !thumbnailKey.startsWith(`users/${user.uid}/library/${recordId}.`))
+  ) {
+    fail('PERMISSION_DENIED', '權限不足：封面路徑不屬於此使用者。', 403);
+  }
 
   try {
-    await bucket(c.env).delete(key);
+    await bucket(c.env).delete(thumbnailKey ? [key, thumbnailKey] : key);
   } catch {
     fail('R2_ERROR', 'R2 請求失敗：刪除檔案失敗，請稍後再試。', 502);
   }

@@ -31,7 +31,7 @@ The visual system now offers **Octavarium** (sky / grass / silver, default) and 
 - **Tasks** — subject label, due date, completion, notes, and idempotent next-day rollover.
 - **Days-Matter style custom countdowns** — any user event appears on the dashboard, countdown cards and calendar.
 - **ICS** — RFC5545 import/export; VEVENT, VTODO, RRULE, VALARM; official DSE events are included in export.
-- **Mistake / notes library (private R2)** — batch upload images and PDFs, with frontend WebP compression that keeps handwriting legible and original PDFs untouched. Metadata lives in Firestore (`users/{uid}/library`); bytes live in Cloudflare R2 under `users/{uid}/library/`, protected by Firebase-authenticated Worker calls and short-lived signed URLs. Search by subject/type/text, sort by date, preview and download in-page, and see live R2 bucket usage. The Worker stops new uploads at 9 GiB (90% of the 10 GB free tier) while keeping preview/download/delete available. Old local-only gallery images remain in the backup data but the gallery page is replaced by this module.
+- **Mistake / notes library (private R2)** — batch upload images and PDFs, with frontend WebP compression that keeps handwriting legible and original PDFs untouched. Metadata lives in Firestore (`users/{uid}/library`); bytes live in Cloudflare R2 under `users/{uid}/library/`, protected by Firebase-authenticated Worker calls and short-lived signed URLs. PDFs automatically get a small cached first-page cover (PDF.js, generated once at upload and stored in R2), with manual cover replacement and a PDF-badge fallback; covers count toward the same 9 GiB quota. Search by subject/type/text, sort by date, preview and download in-page, and see live R2 bucket usage. Custom subjects now sync through `users/{uid}/meta/subjects` so mobile and desktop use the same list; the library subject dropdown groups custom electives under 選修科. Old local-only gallery images remain in the backup data but the gallery page is replaced by this module.
 - **Gold streak heatmap** — 365 days, personal only, no public study-detail ranking.
 - **Analytics** — per-subject completion, 8-week trend, task-based exam readiness.
 - **Daily reflection** — debounced autosave, synced in Mode B.
@@ -80,7 +80,7 @@ Firestore location must be **asia-east2 (Hong Kong)**. Choose it when creating t
 
 Never put a service-account JSON, Apple app password, OAuth client secret or any other secret in a `VITE_*` variable. The front-end never needs them; Worker secrets (including `FIREBASE_SERVICE_ACCOUNT` and `LIBRARY_URL_SECRET`) belong in `wrangler secret put`.
 
-After updating from an earlier build, republish [firestore.rules](firestore.rules): settings now includes `clockOffsetMs` / `selectedSubjectIds`, `leaderboard` includes weekly fields, and new `timerState` / `timerSessions` / `leaderboardWinner` / `winnerCardSubmissions` / `userCalendarEvents` / `calendarSyncConfig` / `userPreferences` / `library` rules are required. No Firebase Storage is needed.
+After updating from an earlier build, republish [firestore.rules](firestore.rules): settings now includes `clockOffsetMs` / `selectedSubjectIds`, `leaderboard` includes weekly fields, and new `timerState` / `timerSessions` / `leaderboardWinner` / `winnerCardSubmissions` / `userCalendarEvents` / `calendarSyncConfig` / `userPreferences` / `meta/subjects` / `library` rules are required. No Firebase Storage is needed.
 
 ### Google Calendar OAuth
 
@@ -221,10 +221,16 @@ users/{uid}/timerState/current
   referenceSeconds, startedAt(server), runningSince(server|null),
   accumulatedMs, status, updatedAt(server)   (active timer recovery)
 
+users/{uid}/meta/subjects
+  subjects: [{ id, name, category, custom: true }], updatedAt
+  (shared custom-subject list; built-in subjects remain in code)
+
 users/{uid}/library/{recordId}
   userId, subjectId, subjectName, uploadDate, title, tags[], notes,
   r2Key, fileType(image|pdf), fileName, contentType, sizeBytes,
-  width?, height?, createdAt, updatedAt   (owner read only; Worker writes)
+  width?, height?, thumbnailKey?, thumbnailContentType?,
+  thumbnailSizeBytes?, thumbnailUpdatedAt?, thumbnailSource?,
+  createdAt, updatedAt   (owner read only; Worker writes)
 
 leaderboard/{uid}
   uid, displayName, currentStreak, totalDays, weeklySeconds, weekKey,
@@ -291,7 +297,8 @@ src/lib/
   bell.ts              Web Audio end-of-countdown bell
   ics.ts               RFC5545 import/export
   images.ts            Legacy local WebP gallery helpers (no daily limit)
-  library.ts           R2 library client, image compression, signed-URL API
+  subjects.ts          Shared custom-subject merge/group helpers
+  library.ts           R2 library client, PDF cover rendering, signed-URL API
   storage.ts           Schema normalization, backup/restore
   theme.ts             light/dark preference, no layout changes
   usage.ts             Rough front-end quota estimate
@@ -319,11 +326,13 @@ Build/typecheck verified on this branch; earlier browser smoke tests covered:
 - Theme switching and dark-mode toggle.
 - System DSE event preview, hide-to-local.
 - Task and event creation.
-- Image compression before R2 upload; legacy local archive retained in backups.
+- Image compression before R2 upload, PDF first-page cover caching, and shared custom-subject sync.
 - ICS import/export including RRULE, VTODO and VALARM.
 - Responsive desktop/mobile layout.
 
 Worker library routes were smoke-tested locally with Wrangler and a temporary R2 binding: CORS preflight for `PUT`, unauthenticated `401`, signed read-token ownership (`403` for another uid's key), full file streaming, `HEAD` metadata, and HTTP Range `206` all behaved as expected. The live R2 quota threshold and Firestore metadata write still require your Cloudflare/Firebase credentials.
+
+PDF first-page extraction was exercised in headless Chrome against a real PDF (453×640 WebP, 35 KB), and the shared subject grouping helper was checked with physical/chemical electives. Live Firebase auth, Firestore persistence and Worker secret behaviour still need the real deployment.
 
 Real Google login, Firestore writes and leaderboard updates require your Firebase project and cannot be fully exercised without your credentials.
 

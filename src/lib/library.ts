@@ -5,6 +5,7 @@ import {
   Timestamp,
   type DocumentData,
 } from 'firebase/firestore';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { db } from './firebase';
 
 /**
@@ -26,10 +27,13 @@ export const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
 export const MAX_PDF_UPLOAD_BYTES = 30 * 1024 * 1024;
 export const MAX_LIBRARY_UPLOAD_BYTES = MAX_PDF_UPLOAD_BYTES;
 export const TARGET_IMAGE_BYTES = 2 * 1024 * 1024;
+export const MAX_THUMBNAIL_BYTES = 512 * 1024;
+export const TARGET_THUMBNAIL_BYTES = 220 * 1024;
 
 const MAX_IMAGE_LONG_EDGE = 2400;
 const MIN_IMAGE_LONG_EDGE = 1400;
 const MAX_SOURCE_IMAGE_BYTES = 80 * 1024 * 1024;
+const MAX_THUMBNAIL_LONG_EDGE = 640;
 
 export type LibraryFileType = 'image' | 'pdf';
 
@@ -96,9 +100,16 @@ export interface LibraryRecord {
   sizeBytes: number;
   width?: number;
   height?: number;
+  thumbnailKey?: string;
+  thumbnailContentType?: string;
+  thumbnailSizeBytes?: number;
+  thumbnailUpdatedAt?: string;
+  thumbnailSource?: 'pdf-first-page' | 'manual';
   createdAt: string;
   updatedAt: string;
 }
+
+export type LibraryThumbnailSource = 'pdf-first-page' | 'manual';
 
 export interface LibraryUploadMetadata {
   subjectId: string;
@@ -128,6 +139,22 @@ export interface SignedReadUrl {
   recordId: string;
   url: string;
   expiresAt: string;
+}
+
+export interface LibraryReadTarget {
+  recordId: string;
+  r2Key: string;
+  fileType: LibraryFileType;
+  fileName: string;
+  contentType: string;
+}
+
+export interface PreparedLibraryCover {
+  blob: Blob;
+  contentType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
 }
 
 export interface PreparedLibraryFile {
@@ -178,6 +205,14 @@ function recordFromData(id: string, data: DocumentData): LibraryRecord {
     sizeBytes: asNumber(data.sizeBytes),
     width: asNumber(data.width) || undefined,
     height: asNumber(data.height) || undefined,
+    thumbnailKey: asString(data.thumbnailKey) || undefined,
+    thumbnailContentType: asString(data.thumbnailContentType) || undefined,
+    thumbnailSizeBytes: asNumber(data.thumbnailSizeBytes) || undefined,
+    thumbnailUpdatedAt: isoFrom(data.thumbnailUpdatedAt) || undefined,
+    thumbnailSource:
+      data.thumbnailSource === 'manual' || data.thumbnailSource === 'pdf-first-page'
+        ? data.thumbnailSource
+        : undefined,
     createdAt: isoFrom(data.createdAt),
     updatedAt: isoFrom(data.updatedAt),
   };
@@ -291,11 +326,8 @@ export async function presignLibraryUpload(
   );
 }
 
-/** PUT the prepared bytes to the short-lived, Worker-signed upload URL. */
-export async function uploadPreparedLibraryFile(
-  ticket: UploadTicket,
-  prepared: PreparedLibraryFile,
-): Promise<void> {
+/** PUT bytes to a short-lived, Worker-signed URL. */
+async function putSignedBlob(ticket: UploadTicket, blob: Blob, contentType: string): Promise<void> {
   if (!LIBRARY_WORKER_URL) {
     throw new LibraryError('WORKER_NOT_CONFIGURED', '尚未設定 VITE_LIBRARY_WORKER_URL。');
   }
@@ -303,8 +335,8 @@ export async function uploadPreparedLibraryFile(
   try {
     response = await fetch(ticket.url, {
       method: ticket.method || 'PUT',
-      headers: { 'Content-Type': prepared.contentType },
-      body: prepared.blob,
+      headers: { 'Content-Type': contentType },
+      body: blob,
     });
   } catch {
     throw new LibraryError('WORKER_UNREACHABLE', '上傳時無法連接 Cloudflare Worker；請檢查網絡、Worker 部署及 APP_ORIGIN CORS 設定後重試。');
@@ -312,28 +344,72 @@ export async function uploadPreparedLibraryFile(
   if (!response.ok) throw await errorFromResponse(response);
 }
 
-export async function signLibraryReadUrls(
+/** PUT the prepared bytes to the short-lived, Worker-signed upload URL. */
+export async function uploadPreparedLibraryFile(
+  ticket: UploadTicket,
+  prepared: PreparedLibraryFile,
+): Promise<void> {
+  return putSignedBlob(ticket, prepared.blob, prepared.contentType);
+}
+
+export async function presignLibraryThumbnail(
   user: User,
-  records: LibraryRecord[],
+  recordId: string,
+  cover: PreparedLibraryCover,
+  source: LibraryThumbnailSource,
+): Promise<{ upload: UploadTicket; usage: LibraryUsage }> {
+  return requestJson<{ ok: boolean; upload: UploadTicket; usage: LibraryUsage }>(
+    user,
+    `/api/library/records/${encodeURIComponent(recordId)}/thumbnail/presign`,
+    {
+      method: 'POST',
+      body: {
+        meta: {
+          contentType: cover.contentType,
+          sizeBytes: cover.sizeBytes,
+          source,
+        },
+      },
+    },
+  );
+}
+
+/**
+ * Upload a cached cover thumbnail. The Worker checks the quota again and stores
+ * the thumbnail under the same owner-scoped record path.
+ */
+export async function uploadLibraryCover(
+  user: User,
+  recordId: string,
+  cover: PreparedLibraryCover,
+  source: LibraryThumbnailSource,
+): Promise<void> {
+  const { upload } = await presignLibraryThumbnail(user, recordId, cover, source);
+  await putSignedBlob(upload, cover.blob, cover.contentType);
+}
+
+export async function signLibraryReadTargets(
+  user: User,
+  targets: LibraryReadTarget[],
   download = false,
 ): Promise<SignedReadUrl[]> {
-  if (records.length === 0) return [];
+  if (targets.length === 0) return [];
   const urls: SignedReadUrl[] = [];
   // The Worker caps one request at 100 records; chunk larger thumbnail sets.
-  for (let offset = 0; offset < records.length; offset += 100) {
-    const chunk = records.slice(offset, offset + 100);
+  for (let offset = 0; offset < targets.length; offset += 100) {
+    const chunk = targets.slice(offset, offset + 100);
     const payload = await requestJson<{ ok: boolean; urls: SignedReadUrl[] }>(
       user,
       '/api/library/sign-read',
       {
         method: 'POST',
         body: {
-          records: chunk.map((record) => ({
-            recordId: record.id,
-            r2Key: record.r2Key,
-            fileType: record.fileType,
-            fileName: record.fileName,
-            contentType: record.contentType,
+          records: chunk.map((target) => ({
+            recordId: target.recordId,
+            r2Key: target.r2Key,
+            fileType: target.fileType,
+            fileName: target.fileName,
+            contentType: target.contentType,
             download,
           })),
         },
@@ -342,6 +418,39 @@ export async function signLibraryReadUrls(
     urls.push(...payload.urls);
   }
   return urls;
+}
+
+export async function signLibraryReadUrls(
+  user: User,
+  records: LibraryRecord[],
+  download = false,
+): Promise<SignedReadUrl[]> {
+  return signLibraryReadTargets(
+    user,
+    records.map((record) => ({
+      recordId: record.id,
+      r2Key: record.r2Key,
+      fileType: record.fileType,
+      fileName: record.fileName,
+      contentType: record.contentType,
+    })),
+    download,
+  );
+}
+
+/** Fetch the original PDF/image bytes through a short-lived signed URL. */
+export async function fetchLibraryFileBlob(user: User, record: LibraryRecord): Promise<Blob> {
+  const urls = await signLibraryReadUrls(user, [record], false);
+  const url = urls[0]?.url;
+  if (!url) throw new LibraryError('R2_ERROR', '未能取得檔案預簽 URL。');
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    throw new LibraryError('WORKER_UNREACHABLE', '無法讀取 R2 檔案；請檢查網絡後重試。');
+  }
+  if (!response.ok) throw await errorFromResponse(response);
+  return response.blob();
 }
 
 export async function deleteLibraryRecord(user: User, recordId: string): Promise<void> {
@@ -460,6 +569,135 @@ export async function prepareLibraryFile(file: File): Promise<PreparedLibraryFil
     };
   } finally {
     bitmap.close();
+  }
+}
+
+async function encodeCoverCanvas(canvas: HTMLCanvasElement): Promise<{ blob: Blob; contentType: string }> {
+  const webpSupport = canvas.toDataURL('image/webp').startsWith('data:image/webp');
+  const outputType = webpSupport ? 'image/webp' : 'image/jpeg';
+  let quality = 0.82;
+  let blob: Blob | null = null;
+
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    blob = await canvasToBlob(canvas, outputType, quality);
+    if (!blob) throw new LibraryError('COMPRESSION_ERROR', '封面圖壓縮失敗，請再試一次。');
+    if (blob.size <= TARGET_THUMBNAIL_BYTES) break;
+    if (quality <= 0.52) break;
+    quality = Math.max(0.5, quality - 0.08);
+  }
+
+  if (!blob) throw new LibraryError('COMPRESSION_ERROR', '封面圖壓縮失敗，請再試一次。');
+  if (blob.size > MAX_THUMBNAIL_BYTES) {
+    throw new LibraryError('FILE_TOO_LARGE', '封面圖太大：壓縮後仍超過 512 KB，請換一張較簡單的圖片。', 413);
+  }
+  return { blob, contentType: blob.type || outputType };
+}
+
+/** Compress a user-selected image into a small, cached cover thumbnail. */
+export async function prepareLibraryCover(file: File): Promise<PreparedLibraryCover> {
+  if (!file.type.startsWith('image/')) {
+    throw new LibraryError('UNSUPPORTED_FILE', '封面只支援 JPG / PNG / WebP 圖片。', 415);
+  }
+  if (file.size > MAX_SOURCE_IMAGE_BYTES) {
+    throw new LibraryError('FILE_TOO_LARGE', '封面原圖太大（上限 80 MB），請先縮小。', 413);
+  }
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await loadBitmap(file);
+  } catch {
+    throw new LibraryError('COMPRESSION_ERROR', '無法讀取封面圖片，請先轉成 JPG / PNG / WebP。');
+  }
+
+  try {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (!context) throw new LibraryError('COMPRESSION_ERROR', '此瀏覽器不支援圖片壓縮。');
+    const scale = Math.min(1, MAX_THUMBNAIL_LONG_EDGE / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.width = width;
+    canvas.height = height;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0, width, height);
+    const encoded = await encodeCoverCanvas(canvas);
+    return {
+      blob: encoded.blob,
+      contentType: encoded.contentType,
+      sizeBytes: encoded.blob.size,
+      width,
+      height,
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+
+type PdfJsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
+let pdfJsPromise: Promise<PdfJsModule> | null = null;
+
+async function loadPdfJs(): Promise<PdfJsModule> {
+  if (!pdfJsPromise) {
+    pdfJsPromise = import('pdfjs-dist/legacy/build/pdf.mjs').then((module) => {
+      module.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+      return module;
+    });
+  }
+  return pdfJsPromise;
+}
+
+/**
+ * Render only page 1 of a PDF once at upload/backfill time, then cache the
+ * small WebP/JPEG cover in R2. The list never runs PDF.js for an existing
+ * thumbnail; it only loads the cached image through a short-lived signed URL.
+ */
+export async function renderPdfFirstPageCover(file: Blob): Promise<PreparedLibraryCover> {
+  const pdfjs = await loadPdfJs();
+  let pdf: Awaited<ReturnType<typeof pdfjs.getDocument>['promise']> | null = null;
+  try {
+    const loadingTask = pdfjs.getDocument({
+      data: new Uint8Array(await file.arrayBuffer()),
+      isEvalSupported: false,
+      useSystemFonts: true,
+      verbosity: 0,
+    });
+    pdf = await loadingTask.promise;
+    if (!pdf.numPages) throw new Error('PDF has no pages.');
+    const page = await pdf.getPage(1);
+    try {
+      const baseViewport = page.getViewport({ scale: 1 });
+      const scale = Math.min(
+        2,
+        MAX_THUMBNAIL_LONG_EDGE / Math.max(baseViewport.width, baseViewport.height),
+      );
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      const width = Math.max(1, Math.ceil(viewport.width));
+      const height = Math.max(1, Math.ceil(viewport.height));
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Canvas is unavailable.');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, width, height);
+      await page.render({ canvasContext: context, viewport }).promise;
+      const encoded = await encodeCoverCanvas(canvas);
+      return {
+        blob: encoded.blob,
+        contentType: encoded.contentType,
+        sizeBytes: encoded.blob.size,
+        width,
+        height,
+      };
+    } finally {
+      page.cleanup();
+    }
+  } catch (error) {
+    if (error instanceof LibraryError) throw error;
+    throw new LibraryError('COMPRESSION_ERROR', 'PDF 第一頁解析失敗，已改用 PDF 圖示作為封面。');
+  } finally {
+    if (pdf) await pdf.destroy();
   }
 }
 

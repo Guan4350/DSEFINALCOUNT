@@ -40,6 +40,7 @@ import {
   removeTimerSession,
   saveEvent,
   saveEventsBulk,
+  saveCustomSubjects,
   saveProfile,
   saveReflection as saveReflectionCloud,
   saveSettings,
@@ -74,6 +75,7 @@ import { compressImage, createImageNote, localImageUsage } from '../lib/images';
 import { deleteGoogleCalendarEvent, pushGoogleCalendarEvent } from '../lib/googleCalendar';
 import { uid } from '../lib/id';
 import { rolloverTasks } from '../lib/rollover';
+import { customSubjectsOf, mergeSubjectsWithDefaults } from '../lib/subjects';
 import {
   downloadJson,
   exportBackup,
@@ -314,6 +316,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           void saveUserPreferences(authUser.uid, getStoredThemePreference()).catch(() => undefined);
         }
         const local = dataRef.current;
+        const localCustomSubjects = customSubjectsOf(local.subjects);
+        const shouldMigrateCustomSubjects =
+          snapshot.customSubjectsReadable &&
+          snapshot.customSubjects === undefined &&
+          localCustomSubjects.length > 0;
+        const customSubjects = snapshot.customSubjectsReadable
+          ? snapshot.customSubjects ?? localCustomSubjects
+          : localCustomSubjects;
+        const subjects = mergeSubjectsWithDefaults(customSubjects);
         const cloudTaskIds = new Set(snapshot.tasks.map((task) => task.id));
         const cloudEventIds = new Set(snapshot.events.map((event) => event.id));
         const cloudTimerIds = new Set(snapshot.timerSessions.map((session) => session.id));
@@ -342,6 +353,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 ])),
               }
             : local.settings,
+          subjects,
           tasks: [...snapshot.tasks, ...localOnlyTasks],
           events: [...snapshot.events, ...localOnlyEvents],
           syncedEvents: snapshot.syncedEvents,
@@ -353,6 +365,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setCloudReady(true);
           setNeedsImport(hasLocalOnly);
           setIsAdmin(await isAdminUser(authUser.uid, authUser.email));
+          if (shouldMigrateCustomSubjects) {
+            void saveCustomSubjects(authUser.uid, localCustomSubjects).catch((error) => {
+              showToast(`自訂科目尚未同步：${messageFor(error)}`, 'error');
+            });
+          }
         }
       } catch (error) {
         setCloudReady(false);
@@ -751,13 +768,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
         (subject) => subject.name.trim().toLowerCase() === trimmed.toLowerCase(),
       );
       if (existing) return existing.id;
-      const subject: Subject = { id: uid('sub'), name: trimmed, category, custom: true };
-      if (!persist({ ...dataRef.current, subjects: [...dataRef.current.subjects, subject] })) {
+      if (dataRef.current.subjects.filter((subject) => subject.custom).length >= 100) {
+        showToast('自訂科目最多 100 個。', 'error');
         return undefined;
+      }
+      const subject: Subject = { id: uid('sub'), name: trimmed, category, custom: true };
+      const next = { ...dataRef.current, subjects: [...dataRef.current.subjects, subject] };
+      if (!persist(next)) {
+        return undefined;
+      }
+      if (user && cloudReady) {
+        void saveCustomSubjects(user.uid, customSubjectsOf(next.subjects)).catch((error) => {
+          showToast(`科目已存本機，雲端同步失敗：${messageFor(error)}`, 'error');
+        });
       }
       return subject.id;
     },
-    [persist],
+    [cloudReady, persist, showToast, user],
   );
 
   const deleteSubject = useCallback(
@@ -769,10 +796,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...current.settings,
         selectedSubjectIds: current.settings.selectedSubjectIds.filter((id) => id !== subjectId),
       };
+      const nextSubjects = current.subjects.filter((item) => item.id !== subjectId);
       if (!persist({
         ...current,
         settings: nextSettings,
-        subjects: current.subjects.filter((item) => item.id !== subjectId),
+        subjects: nextSubjects,
         tasks: current.tasks.map((task) => (task.subjectId === subjectId ? { ...task, subjectId: '' } : task)),
         events: current.events.map((event) => (event.subjectId === subjectId ? { ...event, subjectId: undefined } : event)),
         images: current.images.map((image) => (image.subjectId === subjectId ? { ...image, subjectId: undefined } : image)),
@@ -780,6 +808,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (user && cloudReady) {
         void saveSettings(user.uid, nextSettings).catch((error) => {
           showToast(`科目已刪除，雲端設定同步失敗：${messageFor(error)}`, 'error');
+        });
+        void saveCustomSubjects(user.uid, customSubjectsOf(nextSubjects)).catch((error) => {
+          showToast(`科目已刪除，雲端科目清單同步失敗：${messageFor(error)}`, 'error');
         });
       }
     },

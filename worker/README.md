@@ -74,6 +74,8 @@ Edit the non-secret values in `wrangler.toml`:
 | GET | `/api/library/usage` | Firebase | R2 bucket usage, threshold and block state |
 | POST | `/api/library/presign-upload` | Firebase | Recheck usage + mint a 1-hour upload URL |
 | PUT | `/api/library/upload?token=...` | signed token | Write R2 object and Firestore metadata |
+| POST | `/api/library/records/{recordId}/thumbnail/presign` | Firebase | Check owner + usage, mint a cover-upload URL |
+| PUT | `/api/library/thumbnail/upload?token=...` | signed token | Write cached PDF cover and update metadata |
 | POST | `/api/library/sign-read` | Firebase | Mint 1-hour preview/download URLs |
 | GET | `/api/library/file?token=...` | signed token | Stream own R2 file (HTTP Range supported) |
 | DELETE | `/api/library/records/{recordId}` | Firebase | Delete own R2 object + metadata |
@@ -87,7 +89,8 @@ Edit the non-secret values in `wrangler.toml`:
 - CalDAV URLs must be HTTPS and not literal private hosts; use `ALLOWED_CALDAV_HOSTS` to lock down.
 - Credentials are encrypted; status responses never include secrets.
 - Library keys must start with the caller's `users/{uid}/library/`; signed URLs last 1 hour and are HMAC-signed, never permanent public links.
-- Library uploads are refused at 9 GiB (90% of the 10 GiB free tier), checked by the browser, at presign, and again at PUT. Preview/download/delete remain available.
+- Library uploads and PDF-cover uploads are refused at 9 GiB (90% of the 10 GiB free tier), checked by the browser, at presign, and again at PUT. Preview/download/delete remain available.
+- PDF covers live at `users/{uid}/library/{recordId}.thumb`; deleting a record deletes both objects. Cover keys are still owner-scoped and require the same signed URL rule.
 - No generic outbound proxy route.
 
 See [../docs/LIBRARY.md](../docs/LIBRARY.md), [../docs/CALDAV.md](../docs/CALDAV.md) and [../docs/SECURITY.md](../docs/SECURITY.md).

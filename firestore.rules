@@ -127,6 +127,16 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
     }
 
+    // Custom subjects are saved as one owner-only document. Built-in subjects
+    // stay in code; an empty list means the user deliberately has no custom
+    // subjects, distinct from a missing first-sync document.
+    function subjectsShape() {
+      return request.resource.data.keys().hasOnly(['subjects', 'updatedAt'])
+        && request.resource.data.subjects is list
+        && request.resource.data.subjects.size() <= 100
+        && request.resource.data.updatedAt == request.time;
+    }
+
     function leaderboardShape() {
       return request.resource.data.keys().hasOnly([
         'uid', 'displayName', 'currentStreak', 'totalDays', 'weeklySeconds',
@@ -387,6 +397,13 @@ service cloud.firestore {
       match /meta/settings {
         allow read: if isSelf(uid);
         allow create, update: if isSelf(uid) && settingsShape();
+        allow delete: if false;
+      }
+
+      // Shared custom-subject list for desktop + mobile dropdowns.
+      match /meta/subjects {
+        allow read: if isSelf(uid);
+        allow create, update: if isSelf(uid) && subjectsShape();
         allow delete: if false;
       }
 

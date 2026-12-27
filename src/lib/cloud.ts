@@ -28,6 +28,7 @@ import type {
   Reflection,
   Settings,
   Stats,
+  Subject,
   Task,
   ThemePreference,
   TimerSession,
@@ -54,6 +55,22 @@ export interface CloudSnapshot {
   timerSessions: TimerSession[];
   stats: Stats;
   settings?: Settings;
+  /**
+   * Custom subjects saved from Settings. `undefined` means the document does
+   * not exist (first sync); an empty array means the user deliberately has none.
+   */
+  customSubjects?: Subject[];
+  customSubjectsReadable: boolean;
+}
+
+function subjectFromData(data: DocumentData): Subject | undefined {
+  const id = asString(data.id).trim().slice(0, 100);
+  const name = asString(data.name).trim().slice(0, 32);
+  if (!id || !name) return undefined;
+  const category = ['CHI', 'ENG', 'MATH', 'CSD', 'ELECTIVE'].includes(String(data.category))
+    ? (data.category as Subject['category'])
+    : 'ELECTIVE';
+  return { id, name, category, custom: true };
 }
 
 function toTimestamp(value: string | undefined): Timestamp | undefined {
@@ -245,7 +262,7 @@ export async function fetchCloudSnapshot(uid: string, profile: Profile): Promise
   const reflectionsQuery = query(collection(db, 'users', uid, 'reflections'), orderBy('date', 'desc'), limit(120));
   const timerQuery = query(collection(db, 'users', uid, 'timerSessions'), orderBy('startedAt', 'desc'), limit(500));
   const syncedQuery = query(collection(db, 'userCalendarEvents'), where('uid', '==', uid), limit(1000));
-  const [taskSnap, eventSnap, syncedSnap, checkinSnap, reflectionSnap, timerSnap, statsSnap, settingsSnap] = await Promise.all([
+  const [taskSnap, eventSnap, syncedSnap, checkinSnap, reflectionSnap, timerSnap, statsSnap, settingsSnap, subjectsSnap] = await Promise.all([
     getDocs(tasksQuery),
     getDocs(eventsQuery),
     // New module-1 collection is additive; an unpublished rule must not block
@@ -256,9 +273,12 @@ export async function fetchCloudSnapshot(uid: string, profile: Profile): Promise
     getDocs(timerQuery).catch(() => null),
     getDoc(doc(db, 'users', uid, 'meta', 'stats')),
     getDoc(doc(db, 'users', uid, 'meta', 'settings')),
+    // The subject document is new too. A missing rule should only disable
+    // subject sync, not the entire cloud hydrate.
+    getDoc(doc(db, 'users', uid, 'meta', 'subjects')).catch(() => null),
   ]);
   recordUsage(
-    1 + taskSnap.size + eventSnap.size + (syncedSnap?.size ?? 0) + checkinSnap.size + reflectionSnap.size + (timerSnap?.size ?? 0) + 2,
+    1 + taskSnap.size + eventSnap.size + (syncedSnap?.size ?? 0) + checkinSnap.size + reflectionSnap.size + (timerSnap?.size ?? 0) + 3,
     0,
   );
 
@@ -298,6 +318,11 @@ export async function fetchCloudSnapshot(uid: string, profile: Profile): Promise
   const statsData = statsSnap.exists() ? statsSnap.data() : undefined;
 
   const settingsData = settingsSnap.exists() ? settingsSnap.data() : undefined;
+  const customSubjects = subjectsSnap?.exists()
+    ? (Array.isArray(subjectsSnap.data().subjects) ? subjectsSnap.data().subjects : [])
+        .map((item: unknown) => (item && typeof item === 'object' ? subjectFromData(item as DocumentData) : undefined))
+        .filter((item: Subject | undefined): item is Subject => Boolean(item))
+    : undefined;
   return {
     profile,
     tasks,
@@ -307,6 +332,8 @@ export async function fetchCloudSnapshot(uid: string, profile: Profile): Promise
     reflections,
     timerSessions,
     settings: settingsData ? (settingsData as Settings) : undefined,
+    customSubjects,
+    customSubjectsReadable: Boolean(subjectsSnap),
     stats: {
       currentStreak: asNumber(statsData?.currentStreak, 0),
       longestStreak: asNumber(statsData?.longestStreak, 0),
@@ -715,6 +742,28 @@ export async function saveSettings(uid: string, settings: Settings): Promise<voi
   recordUsage(0, 1);
 }
 
+/**
+ * The custom subject list is the source of truth shared by desktop and mobile.
+ * Built-in subjects stay in code; only user-created subjects are written here.
+ * An empty array is meaningful: the user deleted every custom subject.
+ */
+export async function saveCustomSubjects(uid: string, subjects: Subject[]): Promise<void> {
+  if (!db) throw new Error('Firestore 尚未設定。');
+  const custom = subjects
+    .filter((subject) => subject.custom)
+    .map((subject) => ({
+      id: subject.id.slice(0, 100),
+      name: subject.name.trim().slice(0, 32),
+      category: subject.category,
+      custom: true,
+    }));
+  await setDoc(doc(db, 'users', uid, 'meta', 'subjects'), {
+    subjects: custom,
+    updatedAt: serverTimestamp(),
+  });
+  recordUsage(0, 1);
+}
+
 export async function saveReflection(uid: string, reflection: Reflection): Promise<void> {
   if (!db) throw new Error('Firestore 尚未設定。');
   await setDoc(doc(db, 'users', uid, 'reflections', reflection.date), {
@@ -737,6 +786,14 @@ export async function saveProfile(uid: string, profile: Profile): Promise<void> 
 
 export async function migrateLocalData(uid: string, data: AppData): Promise<void> {
   if (!db) throw new Error('Firestore 尚未設定。');
+  const customSubjects = data.subjects
+    .filter((subject) => subject.custom)
+    .map((subject) => ({
+      id: subject.id.slice(0, 100),
+      name: subject.name.trim().slice(0, 32),
+      category: subject.category,
+      custom: true,
+    }));
   const writes = [
     ...data.tasks.map((task) => ({ path: `users/${uid}/tasks/${task.id}`, value: taskToData(task) })),
     ...data.events.map((event) => ({ path: `users/${uid}/events/${event.id}`, value: eventToData(event) })),
@@ -744,6 +801,12 @@ export async function migrateLocalData(uid: string, data: AppData): Promise<void
       path: `users/${uid}/meta/settings`,
       value: { ...data.settings, updatedAt: serverTimestamp() },
     },
+    ...(customSubjects.length > 0
+      ? [{
+          path: `users/${uid}/meta/subjects`,
+          value: { subjects: customSubjects, updatedAt: serverTimestamp() },
+        }]
+      : []),
     ...Object.values(data.reflections).map((reflection) => ({
       path: `users/${uid}/reflections/${reflection.date}`,
       value: { date: reflection.date, text: reflection.text, updatedAt: serverTimestamp() },

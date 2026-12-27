@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Subject } from '../types';
 import { useApp } from '../contexts/AppContext';
 import { formatDate, todayISO } from '../lib/date';
+import { ELECTIVE_PLACEHOLDER_ID, subjectGroups } from '../lib/subjects';
 import {
   LIBRARY_WORKER_CONFIGURED,
   LibraryError,
   deleteLibraryRecord,
+  fetchLibraryFileBlob,
   fetchLibraryUsage,
   formatBytes,
+  prepareLibraryCover,
   prepareLibraryFile,
   presignLibraryUpload,
+  renderPdfFirstPageCover,
+  signLibraryReadTargets,
   signLibraryReadUrls,
   subscribeLibraryRecords,
+  uploadLibraryCover,
   uploadPreparedLibraryFile,
+  type LibraryReadTarget,
   type LibraryRecord,
+  type LibraryThumbnailSource,
   type LibraryUsage,
   type PreparedLibraryFile,
 } from '../lib/library';
@@ -26,6 +35,12 @@ function messageFor(error: unknown): string {
 
 function withoutExtension(value: string): string {
   return value.replace(/\.[^.]+$/, '').trim();
+}
+
+function thumbnailVersion(record: LibraryRecord): string {
+  return record.fileType === 'pdf'
+    ? record.thumbnailUpdatedAt || record.thumbnailKey || ''
+    : `${record.createdAt}:${record.r2Key}`;
 }
 
 function parseTags(value: string): string[] {
@@ -82,14 +97,20 @@ export function MistakeLibraryView() {
 
   const [thumbNonce, setThumbNonce] = useState(0);
   const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({});
-  const thumbnailCache = useRef<Record<string, { url: string; expiresAt: number }>>({});
+  const [failedThumbnails, setFailedThumbnails] = useState<Record<string, string>>({});
+  const thumbnailCache = useRef<Record<string, { url: string; expiresAt: number; version: string }>>({});
+  const thumbnailJobsRef = useRef<Set<string>>(new Set());
+  const thumbnailAttemptedRef = useRef<Set<string>>(new Set());
 
   const [previewRecord, setPreviewRecord] = useState<LibraryRecord | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [deletingId, setDeletingId] = useState('');
+  const [coverTarget, setCoverTarget] = useState<LibraryRecord | null>(null);
+  const [coverUpdatingId, setCoverUpdatingId] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
   const previewRequestRef = useRef(0);
 
   const moduleReady = LIBRARY_WORKER_CONFIGURED && cloudEnabled && Boolean(user);
@@ -135,10 +156,15 @@ export function MistakeLibraryView() {
 
   useEffect(() => {
     thumbnailCache.current = {};
+    thumbnailJobsRef.current.clear();
+    thumbnailAttemptedRef.current.clear();
     setThumbnailUrls({});
+    setFailedThumbnails({});
     setPreviewRecord(null);
     setPreviewUrl('');
     setPreviewError('');
+    setCoverTarget(null);
+    setCoverUpdatingId('');
   }, [user?.uid]);
 
   useEffect(() => {
@@ -158,20 +184,60 @@ export function MistakeLibraryView() {
   }, [refreshUsage, user]);
 
   /**
-   * Sign preview URLs for image thumbnails. URLs last one hour, so renew them
-   * at 45 minutes instead of asking for a permanent public link.
+   * Sign thumbnail URLs for images and for PDFs that already have a cached
+   * first-page cover. URLs last one hour, so renew them at 45 minutes instead
+   * of asking for a permanent public link.
    */
   useEffect(() => {
     if (!user || !LIBRARY_WORKER_CONFIGURED) return undefined;
-    const images = records.filter((record) => record.fileType === 'image');
-    if (images.length === 0) {
+    const entries: { record: LibraryRecord; target: LibraryReadTarget; version: string }[] = [];
+    for (const record of records) {
+      if (record.fileType === 'image') {
+        entries.push({
+          record,
+          version: thumbnailVersion(record),
+          target: {
+            recordId: record.id,
+            r2Key: record.r2Key,
+            fileType: 'image',
+            fileName: record.fileName,
+            contentType: record.contentType,
+          },
+        });
+      } else if (record.fileType === 'pdf' && record.thumbnailKey) {
+        entries.push({
+          record,
+          version: thumbnailVersion(record),
+          target: {
+            recordId: record.id,
+            r2Key: record.thumbnailKey,
+            fileType: 'image',
+            fileName: `${record.fileName} cover`,
+            contentType: record.thumbnailContentType || 'image/webp',
+          },
+        });
+      }
+    }
+
+    const validIds = new Set(records.map((record) => record.id));
+    const pruned = { ...thumbnailCache.current };
+    let removed = false;
+    for (const id of Object.keys(pruned)) {
+      if (!validIds.has(id)) {
+        delete pruned[id];
+        removed = true;
+      }
+    }
+    if (removed) thumbnailCache.current = pruned;
+
+    if (entries.length === 0) {
       setThumbnailUrls({});
       return undefined;
     }
     const now = Date.now();
-    const needed = images.filter((record) => {
+    const needed = entries.filter(({ record, version }) => {
       const cached = thumbnailCache.current[record.id];
-      return !cached || cached.expiresAt - now < 5 * 60 * 1000;
+      return !cached || cached.version !== version || cached.expiresAt - now < 5 * 60 * 1000;
     });
     if (needed.length === 0) return undefined;
 
@@ -179,20 +245,26 @@ export function MistakeLibraryView() {
     let timer = 0;
     void (async () => {
       try {
-        const urls = await signLibraryReadUrls(user, needed, false);
+        const urls = await signLibraryReadTargets(
+          user,
+          needed.map((entry) => entry.target),
+          false,
+        );
         if (cancelled) return;
         const next = { ...thumbnailCache.current };
+        const versionById = new Map(needed.map((entry) => [entry.record.id, entry.version]));
         for (const item of urls) {
           next[item.recordId] = {
             url: item.url,
             expiresAt: Date.parse(item.expiresAt) || Date.now() + 55 * 60 * 1000,
+            version: versionById.get(item.recordId) || '',
           };
         }
         thumbnailCache.current = next;
         const visible: Record<string, string> = {};
-        for (const record of images) {
-          const cached = next[record.id];
-          if (cached) visible[record.id] = cached.url;
+        for (const entry of entries) {
+          const cached = next[entry.record.id];
+          if (cached) visible[entry.record.id] = cached.url;
         }
         setThumbnailUrls(visible);
         timer = window.setTimeout(() => {
@@ -208,14 +280,30 @@ export function MistakeLibraryView() {
     };
   }, [records, thumbNonce, user]);
 
-  const subjectOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const subject of data.subjects) map.set(subject.id, subject.name);
+  const subjectChoices = useMemo<Subject[]>(() => {
+    const map = new Map<string, Subject>();
+    for (const subject of data.subjects) map.set(subject.id, subject);
     for (const record of records) {
-      if (record.subjectId) map.set(record.subjectId, record.subjectName || map.get(record.subjectId) || record.subjectId);
+      if (!record.subjectId || map.has(record.subjectId)) continue;
+      map.set(record.subjectId, {
+        id: record.subjectId,
+        name: record.subjectName || record.subjectId,
+        category: 'ELECTIVE',
+        custom: true,
+      });
     }
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+    return Array.from(map.values());
   }, [data.subjects, records]);
+
+  const uploadSubjectGroups = useMemo(() => subjectGroups(data.subjects), [data.subjects]);
+  const filterSubjectGroups = useMemo(
+    () =>
+      subjectGroups(
+        subjectChoices,
+        records.some((record) => record.subjectId === ELECTIVE_PLACEHOLDER_ID),
+      ),
+    [records, subjectChoices],
+  );
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -258,9 +346,73 @@ export function MistakeLibraryView() {
     !usage || storageFull || usageIncomplete || Boolean(usageError) || Boolean(usage?.uploadsBlocked);
   const nearLimit = Boolean(usage && !storageFull && usage.usedBytes >= usage.warnBytes);
   const selectedSubjectName = useMemo(
-    () => subjectOptions.find((subject) => subject.id === subjectId)?.name || '',
-    [subjectOptions, subjectId],
+    () => subjectChoices.find((subject) => subject.id === subjectId)?.name || '',
+    [subjectChoices, subjectId],
   );
+
+  /**
+   * Extract page 1 once and cache it in R2. A failed parse deliberately does
+   * nothing: the card keeps its PDF badge and can be manually given a cover.
+   */
+  const runThumbnailJob = useCallback(
+    async (
+      recordId: string,
+      source: LibraryThumbnailSource,
+      obtainPdf: () => Promise<Blob>,
+    ): Promise<boolean> => {
+      if (!user || thumbnailJobsRef.current.has(recordId)) return false;
+      thumbnailJobsRef.current.add(recordId);
+      thumbnailAttemptedRef.current.add(recordId);
+      try {
+        const pdf = await obtainPdf();
+        const cover = await renderPdfFirstPageCover(pdf);
+        await uploadLibraryCover(user, recordId, cover, source);
+        setFailedThumbnails((current) => {
+          if (!current[recordId]) return current;
+          const next = { ...current };
+          delete next[recordId];
+          return next;
+        });
+        void refreshUsage(true);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        thumbnailJobsRef.current.delete(recordId);
+      }
+    },
+    [refreshUsage, user],
+  );
+
+  /** Backfill covers for PDFs uploaded before the thumbnail cache existed. */
+  useEffect(() => {
+    if (!user || !LIBRARY_WORKER_CONFIGURED) return undefined;
+    if (!usage || usageError || usage.uploadsBlocked || usage.usedBytes >= usage.thresholdBytes) {
+      return undefined;
+    }
+    const missing = records.filter(
+      (record) =>
+        record.fileType === 'pdf' &&
+        !record.thumbnailKey &&
+        !thumbnailAttemptedRef.current.has(record.id) &&
+        !thumbnailJobsRef.current.has(record.id),
+    );
+    if (missing.length === 0) return undefined;
+
+    let cancelled = false;
+    void (async () => {
+      for (const record of missing) {
+        if (cancelled) break;
+        if (thumbnailJobsRef.current.has(record.id)) continue;
+        await runThumbnailJob(record.id, 'pdf-first-page', () =>
+          fetchLibraryFileBlob(user, record),
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [records, runThumbnailJob, usage, usageError, user]);
 
   const selectFiles = (files: FileList | File[] | null) => {
     if (!files) return;
@@ -364,6 +516,10 @@ export function MistakeLibraryView() {
             break;
           }
           await uploadPreparedLibraryFile(ticket.upload, prepared);
+          if (prepared.fileType === 'pdf') {
+            const pdfBlob = prepared.blob;
+            void runThumbnailJob(ticket.upload.recordId, 'pdf-first-page', async () => pdfBlob);
+          }
           usedBytes += prepared.sizeBytes;
           succeeded += 1;
         } catch (caught) {
@@ -411,7 +567,12 @@ export function MistakeLibraryView() {
     setPreviewLoading(true);
     try {
       const cached = thumbnailCache.current[record.id];
-      if (record.fileType === 'image' && cached && cached.expiresAt > Date.now() + 5 * 60 * 1000) {
+      if (
+        record.fileType === 'image' &&
+        cached &&
+        cached.version === thumbnailVersion(record) &&
+        cached.expiresAt > Date.now() + 5 * 60 * 1000
+      ) {
         if (previewRequestRef.current === request) setPreviewUrl(cached.url);
         return;
       }
@@ -471,6 +632,49 @@ export function MistakeLibraryView() {
     }
   };
 
+  const requestCoverChange = (record: LibraryRecord) => {
+    if (!user) return;
+    if (record.fileType !== 'pdf') return;
+    if (coverUpdatingId === record.id) return;
+    if (thumbnailJobsRef.current.has(record.id)) {
+      showToast('PDF 封面正在生成，請稍後再試。', 'info');
+      return;
+    }
+    setCoverTarget(record);
+    setError('');
+    if (coverInputRef.current) {
+      coverInputRef.current.value = '';
+      coverInputRef.current.click();
+    }
+  };
+
+  const updateCover = async (record: LibraryRecord, file: File) => {
+    if (!user) return;
+    setCoverUpdatingId(record.id);
+    setError('');
+    thumbnailJobsRef.current.add(record.id);
+    thumbnailAttemptedRef.current.add(record.id);
+    try {
+      const cover = await prepareLibraryCover(file);
+      await uploadLibraryCover(user, record.id, cover, 'manual');
+      setFailedThumbnails((current) => {
+        if (!current[record.id]) return current;
+        const next = { ...current };
+        delete next[record.id];
+        return next;
+      });
+      void refreshUsage(true);
+      showToast('PDF 封面已更新。', 'success');
+    } catch (caught) {
+      setError(messageFor(caught));
+    } finally {
+      thumbnailJobsRef.current.delete(record.id);
+      setCoverUpdatingId('');
+      setCoverTarget(null);
+      if (coverInputRef.current) coverInputRef.current.value = '';
+    }
+  };
+
   return (
     <div className="stack" style={{ gap: 16 }}>
       <div className="page-head">
@@ -478,7 +682,7 @@ export function MistakeLibraryView() {
           <div className="eyebrow">Mistakes / notes library · R2 private storage</div>
           <h1 className="page-title">錯題／筆記庫</h1>
           <p className="page-subtitle">
-            圖片先壓縮再上傳，PDF 保留原檔備份；中繼資料存 Firestore，檔案存 Cloudflare R2。所有預覽與下載使用 1 小時預簽 URL，不建立永久公開連結。
+            圖片先壓縮再上傳，PDF 保留原檔備份，並自動把第一頁快取成卡片封面；中繼資料存 Firestore，檔案存 Cloudflare R2。所有預覽與下載使用 1 小時預簽 URL，不建立永久公開連結。
           </p>
         </div>
         <div className="row">
@@ -648,11 +852,20 @@ export function MistakeLibraryView() {
                     disabled={uploading}
                   >
                     <option value="">未分類</option>
-                    {subjectOptions.map((subject) => (
+                    {uploadSubjectGroups.core.map((subject) => (
                       <option key={subject.id} value={subject.id}>
                         {subject.name}
                       </option>
                     ))}
+                    {uploadSubjectGroups.electives.length > 0 ? (
+                      <optgroup label="選修科">
+                        {uploadSubjectGroups.electives.map((subject) => (
+                          <option key={subject.id} value={subject.id}>
+                            {subject.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
                   </select>
                 </label>
                 <label className="field" style={{ flex: '1 1 220px' }}>
@@ -707,7 +920,7 @@ export function MistakeLibraryView() {
                   <div>
                     <div className="card-title">拖曳或批量選擇圖片／PDF</div>
                     <div className="help">
-                      圖片：JPG / PNG / WebP，上傳前以 2400px 長邊、高品質 WebP 壓縮，優先保留文字清晰度；PDF：直接上傳原檔，上限 30 MB。
+                      圖片：JPG / PNG / WebP，上傳前以 2400px 長邊、高品質 WebP 壓縮，優先保留文字清晰度；PDF：直接上傳原檔，上限 30 MB，完成後會自動擷取第一頁作封面（可手動更換）。
                     </div>
                   </div>
                 </div>
@@ -835,11 +1048,20 @@ export function MistakeLibraryView() {
                   >
                     <option value="all">所有科目</option>
                     <option value="__none__">未分類</option>
-                    {subjectOptions.map((subject) => (
+                    {filterSubjectGroups.core.map((subject) => (
                       <option key={subject.id} value={subject.id}>
                         {subject.name}
                       </option>
                     ))}
+                    {filterSubjectGroups.electives.length > 0 ? (
+                      <optgroup label="選修科">
+                        {filterSubjectGroups.electives.map((subject) => (
+                          <option key={subject.id} value={subject.id}>
+                            {subject.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
                   </select>
                 </label>
                 <label className="field">
@@ -894,81 +1116,112 @@ export function MistakeLibraryView() {
                         <span>{items.length} 筆</span>
                       </div>
                       <div className="library-grid">
-                        {items.map((record) => (
-                          <article className="library-card" key={record.id}>
-                            <button
-                              type="button"
-                              className="library-thumb"
-                              onClick={() => void openPreview(record)}
-                              aria-label={`預覽 ${record.title}`}
-                            >
-                              {record.fileType === 'image' && thumbnailUrls[record.id] ? (
-                                <img
-                                  src={thumbnailUrls[record.id]}
-                                  alt={record.title}
-                                  loading="lazy"
-                                />
-                              ) : (
-                                <span className={`library-file-badge ${record.fileType}`}>
-                                  {record.fileType === 'pdf' ? 'PDF' : 'IMG'}
-                                </span>
-                              )}
-                              <span className="library-thumb-hint">
-                                <Icon name="external" size={12} />
-                                預覽
-                              </span>
-                            </button>
-                            <div className="library-card-body">
-                              <div className="library-card-title">{record.title}</div>
-                              <div className="library-card-meta">
-                                <span>
-                                  {record.subjectName ||
-                                    subjectOptions.find((item) => item.id === record.subjectId)?.name ||
-                                    '未分類'}
-                                </span>
-                                <span className="mono">{formatBytes(record.sizeBytes)}</span>
-                              </div>
-                              {record.tags.length > 0 ? (
-                                <div className="library-tags">
-                                  {record.tags.map((tag) => (
-                                    <span className="library-tag" key={tag}>
-                                      #{tag}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                              {record.notes ? (
-                                <div className="library-notes">{record.notes}</div>
-                              ) : null}
-                              <div className="library-card-actions">
-                                <button
-                                  type="button"
-                                  className="btn btn-xs"
-                                  onClick={() => void openPreview(record)}
-                                >
+                        {items.map((record) => {
+                          const thumbUrl = thumbnailUrls[record.id];
+                          const version = thumbnailVersion(record);
+                          const failed = failedThumbnails[record.id] === version;
+                          const hasThumbnail =
+                            Boolean(thumbUrl) &&
+                            !failed &&
+                            (record.fileType === 'image' ||
+                              (record.fileType === 'pdf' && Boolean(record.thumbnailKey)));
+                          return (
+                            <article className="library-card" key={record.id}>
+                              <button
+                                type="button"
+                                className="library-thumb"
+                                onClick={() => void openPreview(record)}
+                                aria-label={`預覽 ${record.title}`}
+                              >
+                                {hasThumbnail && thumbUrl ? (
+                                  <img
+                                    src={thumbUrl}
+                                    alt={record.title}
+                                    loading="lazy"
+                                    onError={() =>
+                                      setFailedThumbnails((current) => ({
+                                        ...current,
+                                        [record.id]: version,
+                                      }))
+                                    }
+                                  />
+                                ) : (
+                                  <span className={`library-file-badge ${record.fileType}`}>
+                                    {record.fileType === 'pdf' ? 'PDF' : 'IMG'}
+                                  </span>
+                                )}
+                                <span className="library-thumb-hint">
+                                  <Icon name="external" size={12} />
                                   預覽
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-xs"
-                                  onClick={() => void downloadRecord(record)}
-                                >
-                                  <Icon name="download" size={12} />
-                                  下載
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-xs btn-danger"
-                                  onClick={() => void removeRecord(record)}
-                                  disabled={deletingId === record.id}
-                                >
-                                  <Icon name="trash" size={12} />
-                                  {deletingId === record.id ? '刪除中…' : '刪除'}
-                                </button>
+                                </span>
+                              </button>
+                              <div className="library-card-body">
+                                <div className="library-card-title">{record.title}</div>
+                                <div className="library-card-meta">
+                                  <span>
+                                    {record.subjectName ||
+                                      subjectChoices.find((item) => item.id === record.subjectId)?.name ||
+                                      '未分類'}
+                                  </span>
+                                  <span className="mono">{formatBytes(record.sizeBytes)}</span>
+                                </div>
+                                {record.tags.length > 0 ? (
+                                  <div className="library-tags">
+                                    {record.tags.map((tag) => (
+                                      <span className="library-tag" key={tag}>
+                                        #{tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : null}
+                                {record.notes ? (
+                                  <div className="library-notes">{record.notes}</div>
+                                ) : null}
+                                <div className="library-card-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs"
+                                    onClick={() => void openPreview(record)}
+                                  >
+                                    預覽
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs"
+                                    onClick={() => void downloadRecord(record)}
+                                  >
+                                    <Icon name="download" size={12} />
+                                    下載
+                                  </button>
+                                  {record.fileType === 'pdf' ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-xs"
+                                      onClick={() => requestCoverChange(record)}
+                                      disabled={coverUpdatingId === record.id}
+                                    >
+                                      <Icon name="edit" size={12} />
+                                      {coverUpdatingId === record.id
+                                        ? '更新中…'
+                                        : record.thumbnailKey
+                                          ? '換封面'
+                                          : '設封面'}
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    className="btn btn-xs btn-danger"
+                                    onClick={() => void removeRecord(record)}
+                                    disabled={deletingId === record.id}
+                                  >
+                                    <Icon name="trash" size={12} />
+                                    {deletingId === record.id ? '刪除中…' : '刪除'}
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                          </article>
-                        ))}
+                            </article>
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
@@ -994,6 +1247,16 @@ export function MistakeLibraryView() {
               )}
             </div>
           </section>
+          <input
+            ref={coverInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file && coverTarget) void updateCover(coverTarget, file);
+            }}
+          />
         </>
       ) : null}
 
@@ -1025,6 +1288,21 @@ export function MistakeLibraryView() {
                 <Icon name="download" size={13} />
                 下載原檔
               </button>
+              {previewRecord.fileType === 'pdf' ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => requestCoverChange(previewRecord)}
+                  disabled={coverUpdatingId === previewRecord.id}
+                >
+                  <Icon name="edit" size={13} />
+                  {coverUpdatingId === previewRecord.id
+                    ? '更新中…'
+                    : previewRecord.thumbnailKey
+                      ? '換封面'
+                      : '設封面'}
+                </button>
+              ) : null}
               <button type="button" className="btn" onClick={closePreview}>
                 關閉
               </button>

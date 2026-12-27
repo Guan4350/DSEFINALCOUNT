@@ -213,6 +213,9 @@ export class Firestore {
     const url = `https://firestore.googleapis.com/v1/projects/${this.env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${encodePath(path)}`;
     const params = new URLSearchParams();
     for (const key of Object.keys(fields)) params.append('updateMask.fieldPaths', key);
+    if (options?.exists !== undefined) {
+      params.append('currentDocument.exists', String(options.exists));
+    }
     const response = await fetch(`${url}?${params.toString()}`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -222,7 +225,6 @@ export class Firestore {
       const body = await response.text();
       throw new Error(`Firestore PATCH ${path} failed (${response.status}): ${body.slice(0, 400)}`);
     }
-    void options;
   }
 
   async delete(path: string): Promise<void> {

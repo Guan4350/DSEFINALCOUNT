@@ -31,7 +31,8 @@ Source of truth: [../firestore.rules](../firestore.rules).
 | `userCalendarEvents/{uid}__{eventId}` | own | own, validated `eventShape()` with `uid == auth.uid` |
 | `calendarSyncConfig/{uid}` | own | own, connection metadata + iCal URL/auto-sync status; access token never stored |
 | `userPreferences/{uid}` | own | own, theme fields + five category colours only |
-| `users/{uid}/library/{recordId}` | own | **deny** (Worker only; R2 object is deleted with metadata) |
+| `users/{uid}/meta/subjects` | own | own, `subjects` list ≤100 + server timestamp; shared desktop/mobile custom-subject source |
+| `users/{uid}/library/{recordId}` | own | **deny** (Worker only; R2 main + thumbnail objects are deleted with metadata) |
 | `systemExams/{year}` | public read | admin only, validated UTC+8 shape |
 | `admins/{uid}` | own only | **deny** (manual console setup) |
 | legacy Worker paths | deny | deny |

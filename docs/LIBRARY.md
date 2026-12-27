@@ -16,7 +16,7 @@ Browser
 
 - **登入**：繼續使用 Firebase Auth（Google / Email 均可）。
 - **中繼資料**：Firestore `users/{uid}/library/{recordId}`。
-- **檔案**：Cloudflare R2，key 為 `users/{uid}/library/{recordId}.{ext}`。
+- **檔案**：Cloudflare R2，key 為 `users/{uid}/library/{recordId}.{ext}`；PDF 封面快取為 `users/{uid}/library/{recordId}.thumb`。
 - **權限**：所有 R2 簽名、上傳、讀取、刪除都由 Worker 先驗證 Firebase ID token（上傳／讀取 signed URL 則驗證短效 token），然後檢查 key 是否位於自己的 `users/{uid}/library/` 之下。
 - **不使用 Firebase Storage**。
 
@@ -27,6 +27,8 @@ users/{uid}/library/{recordId}
   userId, subjectId, subjectName, uploadDate (YYYY-MM-DD),
   title, tags[], notes, r2Key, fileType (image|pdf),
   fileName, contentType, sizeBytes, width?, height?,
+  thumbnailKey?, thumbnailContentType?, thumbnailSizeBytes?,
+  thumbnailUpdatedAt?, thumbnailSource?(pdf-first-page|manual),
   createdAt, updatedAt
 ```
 
@@ -43,9 +45,29 @@ users/{uid}/library/{recordId}
 
 移除舊版「每日最多 8 張」限制；可一次選取多個圖片／PDF。批量上傳時共用科目、標籤、備註與標題前綴，標題會自動附加檔名。
 
+## PDF 卡片封面快取
+
+- PDF 上傳成功後，前端用 `pdfjs-dist` 在瀏覽器把**第一頁**渲染成小封面；PDF 本身仍是原始檔。
+- 封面長邊最多 640px，目標 ≤220 KB，硬上限 512 KB，使用 WebP（不支援時用 JPEG）。
+- 封面存入 R2 的 `users/{uid}/library/{recordId}.thumb`，並把 `thumbnailKey`、`thumbnailContentType`、`thumbnailSizeBytes`、`thumbnailUpdatedAt`、`thumbnailSource` 寫入同一筆 Firestore metadata。
+- 列表頁只讀取已快取的封面；PDF.js 只用動態 import，圖片／已快取封面不會觸發 PDF 解析。
+- 舊 PDF 如果還沒有封面，列表會背景補生成一次（每次簽名仍受用量閘門限制）；解析失敗就保留 PDF 圖示。
+- 卡片和完整預覽都可按「設封面／換封面」手動上傳圖片取代封面。
+- 封面更新與主檔共用同一套 owner 路徑、簽名 URL、刪除與 9 GiB 用量檢查；刪除主檔時會同時刪除封面。
+
+## 共用科目清單
+
+自訂科目不再只存在單一裝置的 localStorage：
+
+- 自訂科目保存在 Firestore `users/{uid}/meta/subjects`（內建核心科目仍在程式中）。
+- 桌面與移動端登入後都讀取同一份文件，前端用同一個 `data.subjects` 來源渲染所有選單。
+- 第一次遇到沒有該文件但有本機自訂科目時，會自動把本機自訂科目上傳，避免舊電腦科目消失。
+- 刪除自訂科目會同步更新該文件；空陣列代表使用者刻意沒有自訂科目，和「尚未同步」不同。
+- 錯題庫的上傳／篩選選單照原本順序顯示核心科目，並把「選修科」作為 `<optgroup>` 分類標籤；使用者自訂的物理、化學、生物、M2 等會列在下面。
+
 ## 預覽、下載、刪除
 
-- 預覽：`POST /api/library/sign-read` 取得 1 小時 URL，圖片以 `<img>`、PDF 以 `<iframe>` 內嵌顯示。圖片列表的縮圖 URL 每 45 分鐘重新簽發。
+- 預覽：`POST /api/library/sign-read` 取得 1 小時 URL，圖片以 `<img>`、PDF 以 `<iframe>` 內嵌顯示。圖片與 PDF 快取封面的列表縮圖 URL 每 45 分鐘重新簽發。
 - 下載：同一 API 加上 `download: true`，Worker 回傳 `Content-Disposition: attachment`。
 - 刪除：`DELETE /api/library/records/{recordId}`，先驗 owner 與 key 前綴，再刪 R2 物件，最後刪 Firestore metadata。
 - 所有 URL 都是 Worker 簽發的短效 HS256 JWT；**沒有** 永久公開連結，也不需要把 R2 bucket 設成公開。
@@ -84,9 +106,9 @@ Worker 回傳 `{ "error": { "code": "...", "message": "..." } }`，前端顯示�
 | --- | --- |
 | `UNAUTHENTICATED` | 未登入或 Firebase ID token 無效 |
 | `PERMISSION_DENIED` | key 不屬於自己的 `users/{uid}/library/`、用途不符 |
-| `STORAGE_FULL` | R2 用量已達／本次上傳會超過安全閾值 |
-| `FILE_TOO_LARGE` | 圖片 >5 MB、PDF >30 MB |
-| `UNSUPPORTED_FILE` | 非圖片／PDF，或 magic bytes 不符 |
+| `STORAGE_FULL` | R2 用量已達／本次上傳（含 PDF 封面）會超過安全閾值 |
+| `FILE_TOO_LARGE` | 圖片 >5 MB、PDF >30 MB、封面 >512 KB |
+| `UNSUPPORTED_FILE` | 非圖片／PDF／封面，或 magic bytes 不符 |
 | `R2_ERROR` | R2 list / get / put / delete 失敗 |
 | `USAGE_UNAVAILABLE` | 無法完整讀取 R2 用量 |
 | `METADATA_ERROR` | Firestore metadata 讀寫失敗 |
@@ -103,6 +125,8 @@ Worker 回傳 `{ "error": { "code": "...", "message": "..." } }`，前端顯示�
 | GET | `/api/library/usage` | Firebase | 回傳 bucket 用量、門檻、是否停止上傳 |
 | POST | `/api/library/presign-upload` | Firebase | 驗證用量並簽發 1 小時上傳 URL |
 | PUT | `/api/library/upload?token=...` | signed token | 寫入 R2 並建立 Firestore metadata |
+| POST | `/api/library/records/{recordId}/thumbnail/presign` | Firebase | 檢查 owner／用量並簽發封面更新 URL |
+| PUT | `/api/library/thumbnail/upload?token=...` | signed token | 寫入 R2 封面並更新 Firestore metadata |
 | POST | `/api/library/sign-read` | Firebase | 批量簽發預覽／下載 URL（最多 100 個） |
 | GET | `/api/library/file?token=...` | signed token | 串流 R2 檔案，支援 Range |
 | DELETE | `/api/library/records/{recordId}` | Firebase | 刪除自己的 R2 檔與 Firestore metadata |
@@ -120,7 +144,8 @@ npx wrangler deploy
 - 若使用其他 bucket 名稱，修改 `worker/wrangler.toml` 的 `[[r2_buckets]]`。
 - 前端需要 `VITE_LIBRARY_WORKER_URL`（公開 Worker 原點，不要加結尾 `/`）。
 - 把同一個 Worker 原點加入 `wrangler.toml` 的 `APP_ORIGIN`（必要時用逗號分隔多個 origin），否則瀏覽器 CORS 會被拒。
-- 重新發布 `firestore.rules`。
+- 重新發布 `firestore.rules`（`meta/subjects` 與圖書館規則都需要）。
+- 前端 build 前需要 `pnpm install`（新增 `pdfjs-dist` 依賴）。
 - `LIBRARY_URL_SECRET` 專用；未設定時 Worker 會 fallback 到 `STATE_SECRET`。建議仍設定獨立 secret。
 - **不要** 為這個 bucket 開啟 R2 公開 `r2.dev` 或公開 custom domain。
 
@@ -134,3 +159,4 @@ npx wrangler deploy
 - 用量查詢會列出整個 bucket；若 bucket 也存放其他應用資料，該用量會一起計入（這是保守做法，避免低估）。
 - 每次上傳前後各一次 R2 `list()`，是為了免費額度安全而刻意付出的少量讀取成本。
 - R2 免費方案另有 Class A 操作上限（約每月 100 萬次）；`list()` 屬於 Class A，因此前端用量輪詢刻意設為 60 秒，且只在頁面可見時進行。大量使用者同時長時間開啟此頁時，仍應在 Cloudflare 控制台觀察操作次數。
+- PDF.js 只在需要生成 PDF 封面時動態載入；首次補生成舊 PDF 封面會下載該 PDF 一次，完成後只讀取小封面。
