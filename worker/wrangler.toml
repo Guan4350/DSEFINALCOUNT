@@ -6,7 +6,7 @@ workers_dev = true
 # Public front-end origin(s). Comma-separated. Set this to your GitHub Pages
 # origin, e.g. "https://your-name.github.io". Local dev may add localhost.
 [vars]
-APP_ORIGIN = "http://localhost:5173"
+APP_ORIGIN = "http://localhost:5173,https://guan4350.github.io"
 FIREBASE_PROJECT_ID = "dsefinalcount"
 GOOGLE_REDIRECT_URI = ""
 WEBHOOK_BASE_URL = ""
