@@ -8,9 +8,21 @@ interface ModalProps {
   footer?: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  /** Optional extra classes for a specific dialog (existing dialogs stay unchanged). */
+  className?: string;
+  backdropClassName?: string;
 }
 
-export function Modal({ title, eyebrow, children, footer, onClose, wide = false }: ModalProps) {
+export function Modal({
+  title,
+  eyebrow,
+  children,
+  footer,
+  onClose,
+  wide = false,
+  className,
+  backdropClassName,
+}: ModalProps) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -26,13 +38,13 @@ export function Modal({ title, eyebrow, children, footer, onClose, wide = false 
 
   return (
     <div
-      className="modal-backdrop"
+      className={`modal-backdrop${backdropClassName ? ` ${backdropClassName}` : ''}`}
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <section className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <section className={`modal${wide ? ' wide' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="modal-head">
           <div>
             {eyebrow ? <div className="eyebrow">{eyebrow}</div> : null}

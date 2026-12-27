@@ -6535,3 +6535,131 @@ html[data-texture='on'][data-skin='train'] body::after {
   }
 }
 
+/* Library preview stage. Base rules keep the desktop dialog identical. */
+.library-preview-stage {
+  position: relative;
+}
+
+.library-preview-loading {
+  display: none;
+}
+
+.zoomable-image-frame {
+  display: block;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.zoomable-image-frame img {
+  transform-origin: center center;
+  will-change: transform;
+  -webkit-user-drag: none;
+}
+
+/*
+ * Tablet / touch layout only. Desktop keeps the original modal sizing and
+ * image framing; the preview becomes a padded, viewport-fitting dialog with
+ * a scrollable body and safe-area-aware spacing.
+ */
+@media (max-width: 1024px), (hover: none) and (pointer: coarse) {
+  .library-preview-backdrop {
+    padding:
+      max(20px, env(safe-area-inset-top))
+      max(20px, env(safe-area-inset-right))
+      max(20px, env(safe-area-inset-bottom))
+      max(20px, env(safe-area-inset-left));
+  }
+
+  .modal.library-preview-modal {
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 980px);
+    max-height: calc(100vh - 40px);
+    max-height: calc(
+      100dvh - max(20px, env(safe-area-inset-top)) - max(20px, env(safe-area-inset-bottom))
+    );
+    overflow: hidden;
+    border-radius: 18px;
+  }
+
+  .library-preview-modal .modal-head {
+    flex: 0 0 auto;
+    padding: 16px 18px;
+  }
+
+  .library-preview-modal .modal-title {
+    font-size: 21px;
+  }
+
+  .library-preview-modal .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 16px 16px 18px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .library-preview-modal .modal-foot {
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 14px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .library-preview-modal .modal-foot .btn {
+    flex: 1 1 auto;
+  }
+
+  .library-preview-stage {
+    padding: 8px;
+    border: 1px solid var(--line-faint);
+    border-radius: 14px;
+    background: var(--surface-sunken);
+  }
+
+  .library-preview-modal .library-pdf {
+    height: min(66dvh, 720px);
+    border-radius: 10px;
+    touch-action: pinch-zoom;
+  }
+
+  .library-preview-modal .modal-preview {
+    max-height: min(58dvh, 620px);
+    border-radius: 10px;
+  }
+
+  .library-preview-loading {
+    position: absolute;
+    inset: 8px;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 10px;
+    background: var(--surface-sunken);
+    pointer-events: none;
+  }
+
+  .library-preview-loading img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    opacity: 0.55;
+  }
+
+  .library-preview-loading-label {
+    position: relative;
+    z-index: 1;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 10px;
+  }
+}
+

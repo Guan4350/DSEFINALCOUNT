@@ -16,7 +16,7 @@ Browser
 
 - **登入**：繼續使用 Firebase Auth（Google / Email 均可）。
 - **中繼資料**：Firestore `users/{uid}/library/{recordId}`。
-- **檔案**：Cloudflare R2，key 為 `users/{uid}/library/{recordId}.{ext}`；PDF 封面快取為 `users/{uid}/library/{recordId}.thumb`。
+- **檔案**：Cloudflare R2，key 為 `users/{uid}/library/{recordId}.{ext}`；PDF 封面快取為 `users/{uid}/library/{recordId}.thumb-auto`（自動）或 `.thumb-manual`（手動）。
 - **權限**：所有 R2 簽名、上傳、讀取、刪除都由 Worker 先驗證 Firebase ID token（上傳／讀取 signed URL 則驗證短效 token），然後檢查 key 是否位於自己的 `users/{uid}/library/` 之下。
 - **不使用 Firebase Storage**。
 
@@ -49,11 +49,12 @@ users/{uid}/library/{recordId}
 
 - PDF 上傳成功後，前端用 `pdfjs-dist` 在瀏覽器把**第一頁**渲染成小封面；PDF 本身仍是原始檔。
 - 封面長邊最多 640px，目標 ≤220 KB，硬上限 512 KB，使用 WebP（不支援時用 JPEG）。
-- 封面存入 R2 的 `users/{uid}/library/{recordId}.thumb`，並把 `thumbnailKey`、`thumbnailContentType`、`thumbnailSizeBytes`、`thumbnailUpdatedAt`、`thumbnailSource` 寫入同一筆 Firestore metadata。
+- 封面存入 R2 的使用者路徑：自動封面 `{recordId}.thumb-auto`、手動封面 `{recordId}.thumb-manual`（舊版 `.thumb` 仍相容）；`thumbnailKey`、`thumbnailContentType`、`thumbnailSizeBytes`、`thumbnailUpdatedAt`、`thumbnailSource` 寫入同一筆 Firestore metadata。
+- 自動與手動使用獨立 key，避免併發時互相覆蓋；手動封面優先。已存在手動封面時，Worker 會拒絕自動封面；自動封面更新另以 Firestore `updateTime` precondition 防止覆蓋較新的手動設定。
 - 列表頁只讀取已快取的封面；PDF.js 只用動態 import，圖片／已快取封面不會觸發 PDF 解析。
 - 舊 PDF 如果還沒有封面，列表會背景補生成一次（每次簽名仍受用量閘門限制）；解析失敗就保留 PDF 圖示。
-- 卡片和完整預覽都可按「設封面／換封面」手動上傳圖片取代封面。
-- 封面更新與主檔共用同一套 owner 路徑、簽名 URL、刪除與 9 GiB 用量檢查；刪除主檔時會同時刪除封面。
+- 卡片和完整預覽都可按「設封面／換封面」手動上傳圖片取代封面；手動封面有較高優先權。
+- 封面更新與主檔共用同一套 owner 路徑、簽名 URL、刪除與 9 GiB 用量檢查；刪除主檔時會同時刪除所有封面 key variants。
 
 ## 共用科目清單
 
@@ -68,6 +69,10 @@ users/{uid}/library/{recordId}
 ## 預覽、下載、刪除
 
 - 預覽：`POST /api/library/sign-read` 取得 1 小時 URL，圖片以 `<img>`、PDF 以 `<iframe>` 內嵌顯示。圖片與 PDF 快取封面的列表縮圖 URL 每 45 分鐘重新簽發。
+- 完整預覽的預簽 URL 會快取約 55 分鐘；列表載入時會預簽最近 12 個 PDF，桌面 hover PDF 卡片時亦會先行簽名，之後點擊可直接使用快取，不必再等一次簽名請求。
+- 移動端／iPad 的預覽 modal 會保留 safe-area padding，貼合 viewport 並讓 header／footer 固定、內容區可滾動；圖片支援雙指縮放及放大後單指拖動，PDF 由瀏覽器原生 viewer 支援縮放。
+- 移動端在 PDF 載入期間會先顯示已快取的卡片封面及「正在載入 PDF…」，PDF iframe 載入後再取代；桌面維持原本的 modal 外觀。
+- Worker 的檔案 route 對一般 GET 只用一次 R2 `get`（不再先 `head`），Range 亦以同一個 `get` 回傳實際 range 與 Content-Range，減少 PDF viewer 的遠端請求延遲。
 - 下載：同一 API 加上 `download: true`，Worker 回傳 `Content-Disposition: attachment`。
 - 刪除：`DELETE /api/library/records/{recordId}`，先驗 owner 與 key 前綴，再刪 R2 物件，最後刪 Firestore metadata。
 - 所有 URL 都是 Worker 簽發的短效 HS256 JWT；**沒有** 永久公開連結，也不需要把 R2 bucket 設成公開。
@@ -114,7 +119,7 @@ Worker 回傳 `{ "error": { "code": "...", "message": "..." } }`，前端顯示�
 | `METADATA_ERROR` | Firestore metadata 讀寫失敗 |
 | `URL_EXPIRED` | 1 小時預簽 URL 過期或簽名無效 |
 | `NOT_FOUND` | metadata 或 R2 物件不存在 |
-| `ALREADY_EXISTS` | 上傳 URL 已被使用 |
+| `ALREADY_EXISTS` | 上傳 URL 已被使用；或自動 PDF 封面被已存在的手動封面拒絕 |
 | `CONFIG_ERROR` | 缺少 R2 binding / 簽名 secret |
 | `INVALID_REQUEST` | JSON、日期、檔案大小或 Range 格式錯誤 |
 

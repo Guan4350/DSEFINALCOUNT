@@ -27,6 +27,7 @@ import {
 } from '../lib/library';
 import { Modal } from './Modal';
 import { Icon } from './Icons';
+import { ZoomableImage } from './ZoomableImage';
 
 function messageFor(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -42,6 +43,12 @@ function thumbnailVersion(record: LibraryRecord): string {
     ? record.thumbnailUpdatedAt || record.thumbnailKey || ''
     : `${record.createdAt}:${record.r2Key}`;
 }
+
+function previewVersion(record: LibraryRecord): string {
+  return `${record.r2Key}:${record.sizeBytes}`;
+}
+
+const TOUCH_PREVIEW_QUERY = '(max-width: 1024px), (hover: none) and (pointer: coarse)';
 
 function parseTags(value: string): string[] {
   const seen = new Set<string>();
@@ -94,6 +101,9 @@ export function MistakeLibraryView() {
   const [filterType, setFilterType] = useState<'all' | 'image' | 'pdf'>('all');
   const [search, setSearch] = useState('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [touchLayout, setTouchLayout] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(TOUCH_PREVIEW_QUERY).matches,
+  );
 
   const [thumbNonce, setThumbNonce] = useState(0);
   const [thumbnailUrls, setThumbnailUrls] = useState<Record<string, string>>({});
@@ -105,7 +115,10 @@ export function MistakeLibraryView() {
   const [previewRecord, setPreviewRecord] = useState<LibraryRecord | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewFrameLoaded, setPreviewFrameLoaded] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const previewUrlCache = useRef<Record<string, { url: string; expiresAt: number; version: string }>>({});
+  const previewUrlPending = useRef<Record<string, Promise<string>>>({});
   const [deletingId, setDeletingId] = useState('');
   const [coverTarget, setCoverTarget] = useState<LibraryRecord | null>(null);
   const [coverUpdatingId, setCoverUpdatingId] = useState('');
@@ -155,13 +168,28 @@ export function MistakeLibraryView() {
   }, [user]);
 
   useEffect(() => {
+    const media = window.matchMedia(TOUCH_PREVIEW_QUERY);
+    const update = () => setTouchLayout(media.matches);
+    update();
+    if (media.addEventListener) media.addEventListener('change', update);
+    else media.addListener(update);
+    return () => {
+      if (media.removeEventListener) media.removeEventListener('change', update);
+      else media.removeListener(update);
+    };
+  }, []);
+
+  useEffect(() => {
     thumbnailCache.current = {};
     thumbnailJobsRef.current.clear();
     thumbnailAttemptedRef.current.clear();
+    previewUrlCache.current = {};
+    previewUrlPending.current = {};
     setThumbnailUrls({});
     setFailedThumbnails({});
     setPreviewRecord(null);
     setPreviewUrl('');
+    setPreviewFrameLoaded(false);
     setPreviewError('');
     setCoverTarget(null);
     setCoverUpdatingId('');
@@ -279,6 +307,54 @@ export function MistakeLibraryView() {
       if (timer) window.clearTimeout(timer);
     };
   }, [records, thumbNonce, user]);
+
+  /**
+   * Warm the signed URL cache for the most recent PDFs. This is one small
+   * Worker request (no file bytes); a tap on mobile can then open the preview
+   * without waiting for a separate signing round-trip.
+   */
+  useEffect(() => {
+    if (!user || !LIBRARY_WORKER_CONFIGURED) return undefined;
+    const candidates = records
+      .filter((record) => record.fileType === 'pdf')
+      .slice()
+      .sort(
+        (a, b) =>
+          b.uploadDate.localeCompare(a.uploadDate) || b.createdAt.localeCompare(a.createdAt),
+      )
+      .slice(0, 12)
+      .filter((record) => {
+        const version = previewVersion(record);
+        const cached = previewUrlCache.current[record.id];
+        if (cached && cached.version === version && cached.expiresAt > Date.now() + 5 * 60 * 1000) {
+          return false;
+        }
+        return !previewUrlPending.current[`${record.id}:${version}`];
+      });
+    if (candidates.length === 0) return undefined;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const urls = await signLibraryReadUrls(user, candidates, false);
+        if (cancelled) return;
+        for (const item of urls) {
+          const record = candidates.find((candidate) => candidate.id === item.recordId);
+          if (!record) continue;
+          previewUrlCache.current[record.id] = {
+            url: item.url,
+            expiresAt: Date.parse(item.expiresAt) || Date.now() + 55 * 60 * 1000,
+            version: previewVersion(record),
+          };
+        }
+      } catch {
+        // Opening a card still signs on demand if this warm-up fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [records, user]);
 
   const subjectChoices = useMemo<Subject[]>(() => {
     const map = new Map<string, Subject>();
@@ -413,6 +489,66 @@ export function MistakeLibraryView() {
       cancelled = true;
     };
   }, [records, runThumbnailJob, usage, usageError, user]);
+
+  /** Never let a missing iframe load event trap the mobile loading overlay. */
+  useEffect(() => {
+    if (
+      !previewRecord ||
+      previewRecord.fileType !== 'pdf' ||
+      !previewUrl ||
+      previewFrameLoaded
+    ) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setPreviewFrameLoaded(true), 4500);
+    return () => window.clearTimeout(timer);
+  }, [previewFrameLoaded, previewRecord, previewUrl]);
+
+  /** Reuse a signed file URL for ~55 minutes instead of signing on every click. */
+  const loadPreviewUrl = useCallback(
+    async (record: LibraryRecord): Promise<string> => {
+      if (!user) {
+        throw new LibraryError('UNAUTHENTICATED', '請先用 Firebase 登入。');
+      }
+      const version = previewVersion(record);
+      const cached = previewUrlCache.current[record.id];
+      if (cached && cached.version === version && cached.expiresAt > Date.now() + 5 * 60 * 1000) {
+        return cached.url;
+      }
+      const pendingKey = `${record.id}:${version}`;
+      let pending = previewUrlPending.current[pendingKey];
+      if (!pending) {
+        pending = signLibraryReadUrls(user, [record], false).then((urls) => {
+          const item = urls[0];
+          if (!item) throw new LibraryError('R2_ERROR', '未能取得檔案預簽 URL。');
+          previewUrlCache.current[record.id] = {
+            url: item.url,
+            expiresAt: Date.parse(item.expiresAt) || Date.now() + 55 * 60 * 1000,
+            version,
+          };
+          return item.url;
+        });
+        previewUrlPending.current[pendingKey] = pending;
+        void pending.catch(() => undefined);
+      }
+      try {
+        return await pending;
+      } finally {
+        if (previewUrlPending.current[pendingKey] === pending) {
+          delete previewUrlPending.current[pendingKey];
+        }
+      }
+    },
+    [user],
+  );
+
+  const prefetchPreviewUrl = useCallback(
+    (record: LibraryRecord) => {
+      if (!user || !LIBRARY_WORKER_CONFIGURED || record.fileType !== 'pdf') return;
+      void loadPreviewUrl(record).catch(() => undefined);
+    },
+    [loadPreviewUrl, user],
+  );
 
   const selectFiles = (files: FileList | File[] | null) => {
     if (!files) return;
@@ -563,6 +699,7 @@ export function MistakeLibraryView() {
     previewRequestRef.current = request;
     setPreviewRecord(record);
     setPreviewUrl('');
+    setPreviewFrameLoaded(false);
     setPreviewError('');
     setPreviewLoading(true);
     try {
@@ -576,8 +713,17 @@ export function MistakeLibraryView() {
         if (previewRequestRef.current === request) setPreviewUrl(cached.url);
         return;
       }
-      const urls = await signLibraryReadUrls(user, [record], false);
-      if (previewRequestRef.current === request && urls[0]) setPreviewUrl(urls[0].url);
+      const cachedPreview = previewUrlCache.current[record.id];
+      if (
+        cachedPreview &&
+        cachedPreview.version === previewVersion(record) &&
+        cachedPreview.expiresAt > Date.now() + 5 * 60 * 1000
+      ) {
+        if (previewRequestRef.current === request) setPreviewUrl(cachedPreview.url);
+        return;
+      }
+      const url = await loadPreviewUrl(record);
+      if (previewRequestRef.current === request) setPreviewUrl(url);
     } catch (caught) {
       if (previewRequestRef.current === request) setPreviewError(messageFor(caught));
     } finally {
@@ -589,6 +735,7 @@ export function MistakeLibraryView() {
     previewRequestRef.current += 1;
     setPreviewRecord(null);
     setPreviewUrl('');
+    setPreviewFrameLoaded(false);
     setPreviewError('');
     setPreviewLoading(false);
   };
@@ -636,10 +783,6 @@ export function MistakeLibraryView() {
     if (!user) return;
     if (record.fileType !== 'pdf') return;
     if (coverUpdatingId === record.id) return;
-    if (thumbnailJobsRef.current.has(record.id)) {
-      showToast('PDF 封面正在生成，請稍後再試。', 'info');
-      return;
-    }
     setCoverTarget(record);
     setError('');
     if (coverInputRef.current) {
@@ -652,8 +795,6 @@ export function MistakeLibraryView() {
     if (!user) return;
     setCoverUpdatingId(record.id);
     setError('');
-    thumbnailJobsRef.current.add(record.id);
-    thumbnailAttemptedRef.current.add(record.id);
     try {
       const cover = await prepareLibraryCover(file);
       await uploadLibraryCover(user, record.id, cover, 'manual');
@@ -668,12 +809,14 @@ export function MistakeLibraryView() {
     } catch (caught) {
       setError(messageFor(caught));
     } finally {
-      thumbnailJobsRef.current.delete(record.id);
       setCoverUpdatingId('');
       setCoverTarget(null);
       if (coverInputRef.current) coverInputRef.current.value = '';
     }
   };
+
+  const previewPosterUrl =
+    previewRecord?.fileType === 'pdf' ? thumbnailUrls[previewRecord.id] || '' : '';
 
   return (
     <div className="stack" style={{ gap: 16 }}>
@@ -1131,6 +1274,9 @@ export function MistakeLibraryView() {
                                 type="button"
                                 className="library-thumb"
                                 onClick={() => void openPreview(record)}
+                                onPointerEnter={(event) => {
+                                  if (event.pointerType === 'mouse') prefetchPreviewUrl(record);
+                                }}
                                 aria-label={`預覽 ${record.title}`}
                               >
                                 {hasThumbnail && thumbUrl ? (
@@ -1182,6 +1328,9 @@ export function MistakeLibraryView() {
                                     type="button"
                                     className="btn btn-xs"
                                     onClick={() => void openPreview(record)}
+                                    onPointerEnter={(event) => {
+                                      if (event.pointerType === 'mouse') prefetchPreviewUrl(record);
+                                    }}
                                   >
                                     預覽
                                   </button>
@@ -1270,6 +1419,8 @@ export function MistakeLibraryView() {
           })}${previewRecord.subjectName ? ` · ${previewRecord.subjectName}` : ''}`}
           onClose={closePreview}
           wide
+          className="library-preview-modal"
+          backdropClassName="library-preview-backdrop"
           footer={
             <>
               <button
@@ -1319,15 +1470,31 @@ export function MistakeLibraryView() {
               <span>{previewError}</span>
             </div>
           ) : previewUrl ? (
-            previewRecord.fileType === 'pdf' ? (
-              <iframe className="library-pdf" src={previewUrl} title={previewRecord.title} />
-            ) : (
-              <img
-                className="modal-preview"
-                src={previewUrl}
-                alt={previewRecord.title}
-              />
-            )
+            <div className="library-preview-stage">
+              {previewRecord.fileType === 'pdf' ? (
+                <>
+                  <iframe
+                    className="library-pdf"
+                    src={previewUrl}
+                    title={previewRecord.title}
+                    onLoad={() => setPreviewFrameLoaded(true)}
+                  />
+                  {touchLayout && !previewFrameLoaded ? (
+                    <div className="library-preview-loading" aria-hidden="true">
+                      {previewPosterUrl ? <img src={previewPosterUrl} alt="" /> : null}
+                      <span className="library-preview-loading-label">正在載入 PDF…</span>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <ZoomableImage
+                  className="modal-preview"
+                  src={previewUrl}
+                  alt={previewRecord.title}
+                  onError={() => setPreviewError('圖片載入失敗，請重新開啟預覽。')}
+                />
+              )}
+            </div>
           ) : (
             <div className="empty">
               <div className="empty-title">未能載入預覽</div>

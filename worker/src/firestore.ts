@@ -208,13 +208,20 @@ export class Firestore {
     return { delete: fullDocumentName(this.env, path) };
   }
 
-  async patch(path: string, fields: Record<string, unknown>, options?: { exists?: boolean }): Promise<void> {
+  async patch(
+    path: string,
+    fields: Record<string, unknown>,
+    options?: { exists?: boolean; updateTime?: string },
+  ): Promise<void> {
     const token = await this.token();
     const url = `https://firestore.googleapis.com/v1/projects/${this.env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${encodePath(path)}`;
     const params = new URLSearchParams();
     for (const key of Object.keys(fields)) params.append('updateMask.fieldPaths', key);
     if (options?.exists !== undefined) {
       params.append('currentDocument.exists', String(options.exists));
+    }
+    if (options?.updateTime) {
+      params.append('currentDocument.updateTime', options.updateTime);
     }
     const response = await fetch(`${url}?${params.toString()}`, {
       method: 'PATCH',

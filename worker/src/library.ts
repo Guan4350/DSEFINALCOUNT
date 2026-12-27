@@ -387,20 +387,46 @@ function recordPath(uid: string, recordId: string): string {
   return `users/${uid}/library/${recordId}`;
 }
 
-function thumbnailKeyFor(uid: string, recordId: string): string {
-  return `users/${uid}/library/${recordId}.thumb`;
+function thumbnailKeyVariant(uid: string, recordId: string, source: ThumbnailSource): string {
+  return `users/${uid}/library/${recordId}.thumb-${source === 'manual' ? 'manual' : 'auto'}`;
 }
 
-function thumbnailKeyForRecord(uid: string, recordId: string, data: Record<string, unknown>): string {
+/**
+ * Manual and automatic covers use separate R2 keys. A manual cover therefore
+ * never shares bytes with an in-flight auto cover, and once a record has a
+ * manual cover an auto job is refused outright.
+ */
+function thumbnailKeyForRecord(
+  uid: string,
+  recordId: string,
+  data: Record<string, unknown>,
+  source: ThumbnailSource,
+): string | null {
   const existing = getString(data, 'thumbnailKey');
+  const existingSource = getString(data, 'thumbnailSource');
+  if (existingSource === 'manual' && source === 'pdf-first-page') return null;
   if (
     existing &&
     ownsLibraryKey(uid, existing) &&
-    existing.startsWith(`users/${uid}/library/${recordId}.`)
+    existing.startsWith(`users/${uid}/library/${recordId}.`) &&
+    (existingSource === source || (source === 'pdf-first-page' && !existingSource))
   ) {
     return existing;
   }
-  return thumbnailKeyFor(uid, recordId);
+  return thumbnailKeyVariant(uid, recordId, source);
+}
+
+function thumbnailKeysForDelete(
+  uid: string,
+  recordId: string,
+  currentKey: string,
+): string[] {
+  const keys = new Set<string>();
+  if (currentKey) keys.add(currentKey);
+  keys.add(`users/${uid}/library/${recordId}.thumb`);
+  keys.add(thumbnailKeyVariant(uid, recordId, 'pdf-first-page'));
+  keys.add(thumbnailKeyVariant(uid, recordId, 'manual'));
+  return Array.from(keys);
 }
 
 function validRecordId(recordId: string): boolean {
@@ -455,25 +481,36 @@ function maxBytesFor(fileType: LibraryFileType): number {
   return fileType === 'pdf' ? MAX_PDF_BYTES : MAX_IMAGE_BYTES;
 }
 
-function parseRange(header: string | undefined, size: number): { offset: number; length: number } | null {
-  if (!header) return null;
+function parseRangeHeader(header: string): R2Range {
   const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
   if (!match) fail('INVALID_REQUEST', 'Range 標頭格式不正確。', 416);
   const [, startRaw, endRaw] = match;
-  if (!startRaw && !endRaw) return null;
+  if (!startRaw && !endRaw) fail('INVALID_REQUEST', 'Range 標頭格式不正確。', 416);
   if (!startRaw) {
     const suffix = Number(endRaw);
     if (!Number.isFinite(suffix) || suffix <= 0) fail('INVALID_REQUEST', 'Range 標頭格式不正確。', 416);
-    const length = Math.min(suffix, size);
-    return { offset: Math.max(0, size - length), length };
+    return { suffix };
   }
   const offset = Number(startRaw);
-  if (!Number.isFinite(offset) || offset < 0 || offset >= size) {
-    fail('INVALID_REQUEST', 'Range 超出檔案大小。', 416);
-  }
-  const end = endRaw ? Math.min(Number(endRaw), size - 1) : size - 1;
+  if (!Number.isFinite(offset) || offset < 0) fail('INVALID_REQUEST', 'Range 超出檔案大小。', 416);
+  if (!endRaw) return { offset };
+  const end = Number(endRaw);
   if (!Number.isFinite(end) || end < offset) fail('INVALID_REQUEST', 'Range 標頭格式不正確。', 416);
   return { offset, length: end - offset + 1 };
+}
+
+function fileHeaders(
+  contentType: string,
+  disposition: 'inline' | 'attachment',
+  fileName: string,
+): Headers {
+  const headers = new Headers();
+  headers.set('Content-Type', contentType);
+  headers.set('Content-Disposition', contentDisposition(disposition, fileName));
+  headers.set('Cache-Control', 'private, no-store, max-age=0');
+  headers.set('Accept-Ranges', 'bytes');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  return headers;
 }
 
 libraryRoutes.get('/usage', async (c) => {
@@ -663,9 +700,14 @@ libraryRoutes.post('/records/:recordId/thumbnail/presign', async (c) => {
   }
 
   const existingThumbKey = getString(data, 'thumbnailKey');
-  const key = thumbnailKeyForRecord(user.uid, recordId, data);
+  const key = thumbnailKeyForRecord(user.uid, recordId, data, meta.source);
+  if (!key) {
+    fail('ALREADY_EXISTS', '此 PDF 已使用手動封面，自動封面不會覆蓋。', 409);
+  }
   const oldThumbBytes =
-    existingThumbKey && existingThumbKey === key ? getNumber(data, 'thumbnailSizeBytes', 0) : 0;
+    existingThumbKey && ownsLibraryKey(user.uid, existingThumbKey)
+      ? getNumber(data, 'thumbnailSizeBytes', 0)
+      : 0;
   const usage = await readBucketUsage(c.env);
   if (!usage.complete) {
     fail('USAGE_UNAVAILABLE', '未能完整讀取 R2 用量，為避免超出免費額度，已暫停封面寫入。', 503);
@@ -738,12 +780,20 @@ libraryRoutes.put('/thumbnail/upload', async (c) => {
   }
 
   const existingThumbKey = getString(data, 'thumbnailKey');
-  const expectedKey = thumbnailKeyForRecord(payload.uid, payload.recordId, data);
+  const expectedKey = thumbnailKeyForRecord(
+    payload.uid,
+    payload.recordId,
+    data,
+    payload.source,
+  );
+  if (!expectedKey) {
+    fail('ALREADY_EXISTS', '此 PDF 已使用手動封面，自動封面不會覆蓋。', 409);
+  }
   if (payload.key !== expectedKey) {
     fail('INVALID_REQUEST', '封面設定已變更，請重新選擇封面圖。', 409);
   }
   const oldThumbBytes =
-    existingThumbKey && existingThumbKey === expectedKey
+    existingThumbKey && ownsLibraryKey(payload.uid, existingThumbKey)
       ? getNumber(data, 'thumbnailSizeBytes', 0)
       : 0;
 
@@ -815,18 +865,30 @@ libraryRoutes.put('/thumbnail/upload', async (c) => {
         thumbnailUpdatedAt: now,
         thumbnailSource: payload.source,
       },
-      { exists: true },
+      {
+        exists: true,
+        // An in-flight auto cover must not win over a manual cover written
+        // after this request read the document.
+        ...(payload.source === 'pdf-first-page' && document.updateTime
+          ? { updateTime: document.updateTime }
+          : {}),
+      },
     );
   } catch {
-    let shouldCleanup = !existingThumbKey;
-    if (!shouldCleanup) {
-      const stillExists = await fs.get(path).catch(() => null);
-      shouldCleanup = !stillExists;
-    }
-    if (shouldCleanup) {
+    const current = await fs.get(path).catch(() => null);
+    if (!current) {
       await bucket(c.env).delete(payload.key).catch(() => undefined);
+    } else {
+      const currentKey = getString(fromFields(current.fields || {}), 'thumbnailKey');
+      if (currentKey !== payload.key && payload.source === 'pdf-first-page') {
+        await bucket(c.env).delete(payload.key).catch(() => undefined);
+      }
     }
     fail('METADATA_ERROR', '封面已寫入 R2，但 Firestore 中繼資料更新失敗，請重試。', 500);
+  }
+
+  if (existingThumbKey && existingThumbKey !== payload.key) {
+    await bucket(c.env).delete(existingThumbKey).catch(() => undefined);
   }
 
   return c.json({
@@ -895,41 +957,57 @@ libraryRoutes.on(['GET', 'HEAD'], '/file', async (c) => {
     fail('PERMISSION_DENIED', '權限不足：你只能讀取自己 userId 路徑下的檔案。', 403);
   }
   const r2 = bucket(c.env);
-  let head: R2Object | null;
-  try {
-    head = await r2.head(payload.key);
-  } catch {
-    fail('R2_ERROR', 'R2 請求失敗：無法讀取檔案資訊，請稍後再試。', 502);
-  }
-  if (!head) fail('NOT_FOUND', '找不到檔案，可能已被刪除。', 404);
-
-  const headers = new Headers();
-  headers.set('Content-Type', payload.contentType || head.httpMetadata?.contentType || 'application/octet-stream');
-  headers.set('Content-Disposition', contentDisposition(payload.disposition, payload.fileName));
-  headers.set('Cache-Control', 'private, no-store, max-age=0');
-  headers.set('Accept-Ranges', 'bytes');
-  headers.set('X-Content-Type-Options', 'nosniff');
+  const baseType = payload.contentType || 'application/octet-stream';
 
   if (c.req.method === 'HEAD') {
+    let head: R2Object | null;
+    try {
+      head = await r2.head(payload.key);
+    } catch {
+      fail('R2_ERROR', 'R2 請求失敗：無法讀取檔案資訊，請稍後再試。', 502);
+    }
+    if (!head) fail('NOT_FOUND', '找不到檔案，可能已被刪除。', 404);
+    const headers = fileHeaders(
+      payload.contentType || head.httpMetadata?.contentType || 'application/octet-stream',
+      payload.disposition,
+      payload.fileName,
+    );
     headers.set('Content-Length', String(head.size));
     return new Response(null, { status: 200, headers });
   }
 
   const rangeHeader = c.req.header('range');
   if (rangeHeader) {
-    const range = parseRange(rangeHeader, head.size);
-    if (range) {
-      let object: R2ObjectBody | null;
-      try {
-        object = await r2.get(payload.key, { range });
-      } catch {
-        fail('R2_ERROR', 'R2 請求失敗：無法讀取檔案內容，請稍後再試。', 502);
+    const range = parseRangeHeader(rangeHeader);
+    let object: R2ObjectBody | null;
+    try {
+      object = await r2.get(payload.key, { range });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const head = await r2.head(payload.key).catch(() => null);
+      if (!head) fail('NOT_FOUND', '找不到檔案，可能已被刪除。', 404);
+      if (/not satisfiable/i.test(message)) {
+        fail('INVALID_REQUEST', 'Range 超出檔案大小。', 416);
       }
-      if (!object) fail('NOT_FOUND', '找不到檔案，可能已被刪除。', 404);
-      headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${head.size}`);
-      headers.set('Content-Length', String(range.length));
-      return new Response(object.body, { status: 206, headers });
+      fail('R2_ERROR', 'R2 請求失敗：無法讀取檔案內容，請稍後再試。', 502);
     }
+    if (!object) fail('NOT_FOUND', '找不到檔案，可能已被刪除。', 404);
+
+    const headers = fileHeaders(
+      payload.contentType || object.httpMetadata?.contentType || baseType,
+      payload.disposition,
+      payload.fileName,
+    );
+    const actual = object.range;
+    const actualOffset = actual && 'offset' in actual ? actual.offset : undefined;
+    const actualLength = actual && 'length' in actual ? actual.length : undefined;
+    if (typeof actualOffset !== 'number' || typeof actualLength !== 'number') {
+      headers.set('Content-Length', String(object.size));
+      return new Response(object.body, { status: 200, headers });
+    }
+    headers.set('Content-Range', `bytes ${actualOffset}-${actualOffset + actualLength - 1}/${object.size}`);
+    headers.set('Content-Length', String(actualLength));
+    return new Response(object.body, { status: 206, headers });
   }
 
   let object: R2ObjectBody | null;
@@ -939,7 +1017,12 @@ libraryRoutes.on(['GET', 'HEAD'], '/file', async (c) => {
     fail('R2_ERROR', 'R2 請求失敗：無法讀取檔案內容，請稍後再試。', 502);
   }
   if (!object) fail('NOT_FOUND', '找不到檔案，可能已被刪除。', 404);
-  headers.set('Content-Length', String(head.size));
+  const headers = fileHeaders(
+    payload.contentType || object.httpMetadata?.contentType || baseType,
+    payload.disposition,
+    payload.fileName,
+  );
+  headers.set('Content-Length', String(object.size));
   return new Response(object.body, { status: 200, headers });
 });
 
@@ -974,9 +1057,12 @@ libraryRoutes.delete('/records/:recordId', async (c) => {
   ) {
     fail('PERMISSION_DENIED', '權限不足：封面路徑不屬於此使用者。', 403);
   }
+  const keysToDelete = Array.from(
+    new Set([key, ...thumbnailKeysForDelete(user.uid, recordId, thumbnailKey)]),
+  );
 
   try {
-    await bucket(c.env).delete(thumbnailKey ? [key, thumbnailKey] : key);
+    await bucket(c.env).delete(keysToDelete);
   } catch {
     fail('R2_ERROR', 'R2 請求失敗：刪除檔案失敗，請稍後再試。', 502);
   }

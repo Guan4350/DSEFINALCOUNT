@@ -90,7 +90,7 @@ Edit the non-secret values in `wrangler.toml`:
 - Credentials are encrypted; status responses never include secrets.
 - Library keys must start with the caller's `users/{uid}/library/`; signed URLs last 1 hour and are HMAC-signed, never permanent public links.
 - Library uploads and PDF-cover uploads are refused at 9 GiB (90% of the 10 GiB free tier), checked by the browser, at presign, and again at PUT. Preview/download/delete remain available.
-- PDF covers live at `users/{uid}/library/{recordId}.thumb`; deleting a record deletes both objects. Cover keys are still owner-scoped and require the same signed URL rule.
+- PDF covers use separate owner-scoped keys (`{recordId}.thumb-auto` for PDF page 1 and `{recordId}.thumb-manual` for a user cover; legacy `.thumb` is still accepted). Manual covers have priority and auto jobs are refused once a manual cover exists. Deleting a record deletes all cover variants.
 - No generic outbound proxy route.
 
 See [../docs/LIBRARY.md](../docs/LIBRARY.md), [../docs/CALDAV.md](../docs/CALDAV.md) and [../docs/SECURITY.md](../docs/SECURITY.md).
