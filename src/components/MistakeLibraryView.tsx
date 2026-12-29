@@ -844,7 +844,7 @@ export function MistakeLibraryView() {
     previewRecord?.fileType === 'pdf' ? thumbnailUrls[previewRecord.id] || '' : '';
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
+    <div className="stack library-page" style={{ gap: 16 }}>
       <div className="page-head">
         <div>
           <div className="eyebrow">Mistakes / notes library · R2 private storage</div>
@@ -1306,6 +1306,7 @@ export function MistakeLibraryView() {
                               >
                                 {hasThumbnail && thumbUrl ? (
                                   <img
+                                    className={record.fileType === 'image' ? 'library-thumb-image' : undefined}
                                     src={thumbUrl}
                                     alt={record.title}
                                     loading="lazy"

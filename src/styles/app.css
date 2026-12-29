@@ -6675,3 +6675,51 @@ html[data-texture='on'][data-skin='train'] body::after {
   }
 }
 
+
+/*
+ * Library-only tablet/mobile layout fixes. Desktop stays on the original
+ * 230px-card grid, cover thumbnails and flex toolbar.
+ */
+@media (min-width: 641px) and (max-width: 1024px),
+  (min-width: 641px) and (hover: none) and (pointer: coarse) {
+  .library-page .library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  }
+}
+
+@media (max-width: 1024px), (hover: none) and (pointer: coarse) {
+  .library-thumb img.library-thumb-image {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    width: calc(100% - 20px);
+    height: calc(100% - 20px);
+    padding: 0;
+    object-fit: contain;
+    object-position: center;
+  }
+
+  .library-page .gallery-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: end;
+  }
+
+  .library-page .gallery-toolbar .field {
+    min-width: 0;
+  }
+
+  .zoomable-image-frame {
+    padding: 4px;
+  }
+}
+
+@media (max-width: 640px) {
+  .library-page .gallery-toolbar {
+    grid-template-columns: 1fr;
+  }
+
+  .library-page .card-head {
+    flex-direction: column;
+  }
+}
