@@ -1306,10 +1306,11 @@ export function MistakeLibraryView() {
                               >
                                 {hasThumbnail && thumbUrl ? (
                                   <img
-                                    className={record.fileType === 'image' ? 'library-thumb-image' : undefined}
+                                    className={record.fileType === 'image' ? 'library-thumb-image' : 'library-thumb-pdf'}
                                     src={thumbUrl}
                                     alt={record.title}
                                     loading="lazy"
+                                    draggable={record.fileType === 'pdf' ? false : undefined}
                                     onError={() =>
                                       setFailedThumbnails((current) => ({
                                         ...current,
@@ -1445,8 +1446,8 @@ export function MistakeLibraryView() {
           })}${previewRecord.subjectName ? ` · ${previewRecord.subjectName}` : ''}`}
           onClose={closePreview}
           wide
-          className="library-preview-modal"
-          backdropClassName="library-preview-backdrop"
+          className={`library-preview-modal${previewRecord.fileType === 'pdf' ? ' library-pdf-preview-modal' : ''}`}
+          backdropClassName={`library-preview-backdrop${previewRecord.fileType === 'pdf' ? ' library-pdf-preview-backdrop' : ''}`}
           footer={
             <>
               <button
@@ -1502,7 +1503,7 @@ export function MistakeLibraryView() {
                   {pdfViewerFallback ? (
                     <iframe
                       className="library-pdf"
-                      src={previewUrl}
+                      src={`${previewUrl}#view=Fit`}
                       title={previewRecord.title}
                       onLoad={() => setPreviewFrameLoaded(true)}
                     />
@@ -1517,9 +1518,9 @@ export function MistakeLibraryView() {
                       }}
                     />
                   )}
-                  {touchLayout && !previewFrameLoaded ? (
+                  {!previewFrameLoaded ? (
                     <div className="library-preview-loading" aria-hidden="true">
-                      {previewPosterUrl ? <img src={previewPosterUrl} alt="" /> : null}
+                      {touchLayout && previewPosterUrl ? <img src={previewPosterUrl} alt="" /> : null}
                       <span className="library-preview-loading-label">正在載入 PDF…</span>
                     </div>
                   ) : null}

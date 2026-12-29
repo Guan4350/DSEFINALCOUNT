@@ -6398,6 +6398,17 @@ html[data-texture='on'][data-skin='train'] body::after {
   transition: filter 160ms ease;
 }
 
+.library-thumb img.library-thumb-pdf {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  width: calc(100% - 20px);
+  height: calc(100% - 20px);
+  padding: 0;
+  object-fit: contain;
+  object-position: center;
+}
+
 .library-thumb:hover img,
 .library-thumb:focus-visible img {
   filter: saturate(0.9) contrast(1);
@@ -6553,7 +6564,26 @@ html[data-texture='on'][data-skin='train'] body::after {
 }
 
 .library-preview-loading {
-  display: none;
+  position: absolute;
+  inset: 8px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--surface-sunken);
+  pointer-events: none;
+}
+
+.library-preview-loading-label {
+  position: relative;
+  z-index: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .zoomable-image-frame {
@@ -6721,5 +6751,75 @@ html[data-texture='on'][data-skin='train'] body::after {
 
   .library-page .card-head {
     flex-direction: column;
+  }
+}
+
+/*
+ * PDF-only fullscreen reader on phones/tablets. The library, image preview
+ * and desktop PDF modal keep their existing presentation.
+ */
+@media (max-width: 1024px), (hover: none) and (pointer: coarse) {
+  .library-pdf-preview-backdrop {
+    padding: 0;
+  }
+
+  .modal.library-pdf-preview-modal {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+  }
+
+  .library-pdf-preview-modal .modal-head {
+    flex: 0 0 auto;
+    padding: 12px 16px;
+  }
+
+  .library-pdf-preview-modal .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .library-pdf-preview-modal .modal-foot {
+    flex: 0 0 auto;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .library-pdf-preview-modal .library-preview-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--surface-sunken);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .library-pdf-preview-modal .library-pdf {
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .library-pdf-preview-modal .library-preview-meta {
+    display: none;
+  }
+
+  .library-pdf-preview-modal .library-preview-loading {
+    inset: 0;
+    border-radius: 0;
   }
 }
